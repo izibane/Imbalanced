@@ -7,7 +7,6 @@ import {
   formatDuration,
   isCompatibleFile,
   loadTrack,
-  makeSampleFile,
   outputName,
   renderExport,
   saveBlob,
@@ -73,14 +72,14 @@ export function Imbalanced() {
     if (!isCompatibleFile(file)) {
       setTrack(null);
       setPhase("bad");
-      setError("That file is not an audio format Imbalanced can shrink.");
+      setError("Invalid file format: " + file.type + ". [0]");
       return;
     }
     setPhase("reading");
     try {
       const loaded = await loadTrack(file);
       if (!Number.isFinite(loaded.duration) || loaded.duration <= 0) {
-        throw new Error("No playable audio in that file.");
+        throw new Error("Invalid file duration. [1]");
       }
       setTrack(loaded);
       setPlace(outputName(file.name));
@@ -89,7 +88,7 @@ export function Imbalanced() {
     } catch {
       setTrack(null);
       setPhase("bad");
-      setError("The app could not decode this file. Try WAV, MP3, FLAC, Ogg, or M4A.");
+      setError("The app could not decode this file. Try WAV, MP3, FLAC, Ogg, or M4A. [2]");
     }
   }
 
@@ -118,7 +117,7 @@ export function Imbalanced() {
       setPhase("done");
     } catch {
       setPhase("review");
-      setError("Could not write the file. Pick the folder again, or try another name.");
+      setError("Could not write the file. Pick the folder again, or try another name. [3]");
     }
   }
 
@@ -246,13 +245,6 @@ export function Imbalanced() {
                         {error}
                       </p>
                     ) : null}
-                    <button
-                      type="button"
-                      onClick={() => void ingest(makeSampleFile())}
-                      className="mt-4 h-12 w-full rounded-control bg-ink text-sm font-semibold text-accent-ink"
-                    >
-                      Try the sample clip
-                    </button>
                   </div>
                 ) : null}
 
@@ -305,7 +297,7 @@ export function Imbalanced() {
 
                     <article className="rounded-card bg-bg p-5 ring-1 ring-line">
                       <div className="flex items-baseline justify-between gap-3">
-                        <h3 className="text-lg font-semibold">How hard to shrink</h3>
+                        <h3 className="text-lg font-semibold">How much to compress</h3>
                         <p className="text-sm font-semibold text-good">
                           {savedRatio > 2 ? `about ${savedRatio}% smaller` : "already compact"}
                         </p>
@@ -313,8 +305,8 @@ export function Imbalanced() {
                       <p className="mt-1 text-sm text-muted">
                         About {formatBytes(estimate)} · {quality.kbps} kbps stereo MP3.
                         {savedRatio > 2
-                          ? " Already-compressed files only shrink when this is below their bitrate."
-                          : " This preset is not smaller than the file you loaded."}
+                          ? " Already compressed files only shrink when this is below their bitrate."
+                          : " This preset isn't smaller than the file you loaded."}
                       </p>
                       <div className="mt-4 grid gap-2">
                         {QUALITIES.map((item) => {
@@ -355,7 +347,7 @@ export function Imbalanced() {
                         disabled={phase === "working"}
                         className="h-12 flex-1 rounded-control bg-accent text-sm font-semibold text-accent-ink disabled:opacity-60"
                       >
-                        {phase === "working" ? "Rendering…" : "Choose where to save"}
+                        {phase === "working" ? "Processing…" : "Choose where to save"}
                       </button>
                     </div>
                     {error ? (
@@ -367,28 +359,24 @@ export function Imbalanced() {
                 ) : null}
 
                 {phase === "done" && track ? (
-                  <div className="rounded-card bg-bg p-6 ring-1 ring-line">
+                  <div className="rounded-card bg-bg p-5 ring-1 ring-line">
                     <span className="grid size-12 place-items-center rounded-full bg-good text-accent-ink">
-                      <Check className="size-6" strokeWidth={2.5} />
+                      <Check className="size-7" strokeWidth={2.5} />
                     </span>
-                    <h2 className="mt-4 text-2xl font-semibold">Exported</h2>
-                    <p className="mt-2 break-all text-sm leading-relaxed text-muted">
+                    <h2 className="mt-2 text-2xl font-semibold">Exported</h2>
+                    <p className="mt-2 text-sm leading-relaxed text-muted">
                       {savedAs} · {formatBytes(savedBytes)}
                       {savedBytes < track.bytes
-                        ? ` · ${Math.round((1 - savedBytes / track.bytes) * 100)}% smaller than the original`
-                        : " · This preset is not smaller than the file you loaded. Pick a lower quality."}
-                    </p>
-                    <p className="mt-2 text-sm text-muted">
-                      The shell recorded that path. This preview still hands the file to your downloads, because a
-                      browser cannot write into a real home folder.
+                        ? ` · ${Math.round((1 - savedBytes / track.bytes) * 100)}% smaller than the original (${formatBytes(track.bytes)})`
+                        : " · This preset isn't smaller than the file you loaded. Pick a lower quality."}
                     </p>
                     <button
                       type="button"
                       onClick={reset}
-                      className="mt-6 inline-flex h-12 items-center gap-2 rounded-control bg-ink px-5 text-sm font-semibold text-accent-ink"
+                      className="mt-4 inline-flex h-12 items-center gap-2 rounded-control bg-ink px-5 text-sm font-semibold text-accent-ink"
                     >
                       <RotateCcw className="size-4" />
-                      Shrink another
+                      Compress another file
                     </button>
                   </div>
                 ) : null}

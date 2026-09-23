@@ -11,8 +11,8 @@ export const Route = createRootRoute({
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
       { title: APP_NAME },
-      { name: "description", content: "Shrink audio without throwing the song away." },
-      { name: "theme-color", content: "#efeae2" },
+      { name: "description", content: "Compress audio without losing quality." },
+      { name: "theme-color", content: "#847ec3" },
     ],
     links: [
       { rel: "icon", type: "image/svg+xml", href: "/favicon.svg" },
