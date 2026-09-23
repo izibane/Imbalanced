@@ -89,7 +89,7 @@ export function Imbalanced() {
     } catch {
       setTrack(null);
       setPhase("bad");
-      setError("The browser could not decode this file. Try WAV, MP3, FLAC, Ogg, or M4A.");
+      setError("The app could not decode this file. Try WAV, MP3, FLAC, Ogg, or M4A.");
     }
   }
 

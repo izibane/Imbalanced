@@ -2,12 +2,12 @@
 
 @theme {
   --font-sans: "Figtree", system-ui, sans-serif;
-  --color-bg: #efeae2;
-  --color-surface: #fffcf8;
-  --color-ink: #1c1916;
+  --color-bg: #23232a;
+  --color-surface: #31313a;
+  --color-ink: #847ec3;
   --color-muted: #746b62;
   --color-line: #e4dcd1;
-  --color-accent: #c4532a;
+  --color-accent: #847ec3;
   --color-accent-ink: #fff8f4;
   --color-good: #2f6b4f;
   --color-warn: #8a5a12;
