@@ -46,7 +46,7 @@ export function Imbalanced() {
   const [place, setPlace] = useState("");
   const [savedAs, setSavedAs] = useState("");
   const [savedBytes, setSavedBytes] = useState(0);
-  const [shell, setShell] = useState<Shell>(detectShell);
+  const [shell] = useState<Shell>(detectShell);
   const [windowMode, setWindowMode] = useState<WindowMode>("open");
   const [folderId, setFolderId] = useState("music");
   const [askSave, setAskSave] = useState(false);
@@ -63,7 +63,7 @@ export function Imbalanced() {
   const savedRatio = track && estimate > 0 ? Math.round((1 - estimate / track.bytes) * 100) : 0;
 
   function joinPath(dir: string, name: string) {
-    const file = name.endsWith(".wav") ? name : `${name}.wav`;
+    const file = name.endsWith(".mp3") ? name : `${name}.mp3`;
     return shell === "windows" ? `${dir}\\${file}` : `${dir}/${file}`;
   }
 
@@ -111,7 +111,7 @@ export function Imbalanced() {
     setPhase("working");
     try {
       const blob = await renderExport(track, quality);
-      const file = name.endsWith(".wav") ? name : `${name}.wav`;
+      const file = name.endsWith(".mp3") ? name : `${name}.mp3`;
       saveBlob(blob, file);
       setSavedAs(full);
       setSavedBytes(blob.size);
@@ -132,27 +132,9 @@ export function Imbalanced() {
           (maximized ? "max-w-none p-0" : "max-w-3xl px-3 py-6 sm:px-6 sm:py-10")
         }
       >
-        <div className="mb-3 flex items-center justify-between gap-3 px-1">
-          <p className="text-sm text-muted">
-            {shell === "linux" ? "Bazzite shell" : "Windows shell"}
-          </p>
-          <div className="flex rounded-full bg-surface p-1 ring-1 ring-line">
-            {(["linux", "windows"] as const).map((item) => (
-              <button
-                key={item}
-                type="button"
-                aria-pressed={shell === item}
-                onClick={() => setShell(item)}
-                className={
-                  "h-9 rounded-full px-3 text-sm font-semibold " +
-                  (shell === item ? "bg-ink text-accent-ink" : "text-muted")
-                }
-              >
-                {item === "linux" ? "Linux" : "Windows"}
-              </button>
-            ))}
-          </div>
-        </div>
+        <p className="mb-3 px-1 text-sm text-muted">
+          {shell === "linux" ? "Linux" : "Windows"}
+        </p>
 
         {windowMode === "closed" ? (
           <button
@@ -329,11 +311,10 @@ export function Imbalanced() {
                         </p>
                       </div>
                       <p className="mt-1 text-sm text-muted">
-                        About {formatBytes(estimate)} as a {quality.channels === 1 ? "mono" : "stereo"}{" "}
-                        {(quality.sampleRate / 1000).toFixed(quality.sampleRate % 1000 === 0 ? 0 : 1)} kHz WAV.
+                        About {formatBytes(estimate)} · {quality.kbps} kbps stereo MP3.
                         {savedRatio > 2
-                          ? " Uncompressed sources shrink the most."
-                          : " Already-compressed files may not get smaller as WAV."}
+                          ? " Already-compressed files only shrink when this is below their bitrate."
+                          : " This preset is not smaller than the file you loaded."}
                       </p>
                       <div className="mt-4 grid gap-2">
                         {QUALITIES.map((item) => {
@@ -395,7 +376,7 @@ export function Imbalanced() {
                       {savedAs} · {formatBytes(savedBytes)}
                       {savedBytes < track.bytes
                         ? ` · ${Math.round((1 - savedBytes / track.bytes) * 100)}% smaller than the original`
-                        : " · PCM render is larger than an already-compressed source. Use a tighter preset."}
+                        : " · This preset is not smaller than the file you loaded. Pick a lower quality."}
                     </p>
                     <p className="mt-2 text-sm text-muted">
                       The shell recorded that path. This preview still hands the file to your downloads, because a
@@ -461,7 +442,7 @@ export function Imbalanced() {
                       className="mt-2 h-12 w-full rounded-control bg-bg px-3 text-sm font-medium ring-1 ring-line outline-none"
                     />
                   </label>
-                  <p className="mt-2 truncate text-xs text-muted">{joinPath(folder.path, place || "audio.wav")}</p>
+                  <p className="mt-2 truncate text-xs text-muted">{joinPath(folder.path, place || "audio.mp3")}</p>
                   <div className="mt-4 flex gap-2">
                     <button
                       type="button"

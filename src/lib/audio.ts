@@ -1,3 +1,5 @@
+import { Mp3Encoder } from "@breezystack/lamejs";
+
 export type Tags = {
   title?: string;
   album?: string;
@@ -30,34 +32,34 @@ export const QUALITIES: Quality[] = [
   {
     id: "best",
     label: "Best quality",
-    hint: "Keeps stereo and full rate. Smallest change you will notice.",
+    hint: "256 kbps stereo MP3. Closest to the original.",
     kbps: 256,
-    sampleRate: 48000,
+    sampleRate: 44100,
     channels: 2,
   },
   {
     id: "most",
     label: "Most quality",
-    hint: "Still easy to live with. The everyday HandBrake-style default.",
-    kbps: 160,
+    hint: "192 kbps stereo. The everyday default. Hard to tell from the source.",
+    kbps: 192,
     sampleRate: 44100,
     channels: 2,
   },
   {
     id: "smaller",
     label: "Smaller size",
-    hint: "Folds to mono and a lower rate. Fine for speech and casual listening.",
-    kbps: 96,
-    sampleRate: 32000,
-    channels: 1,
+    hint: "128 kbps stereo. Clear on speakers and headphones.",
+    kbps: 128,
+    sampleRate: 44100,
+    channels: 2,
   },
   {
     id: "smallest",
     label: "Smallest size",
-    hint: "Voice-memo territory. Use when the file has to travel light.",
-    kbps: 48,
-    sampleRate: 22050,
-    channels: 1,
+    hint: "96 kbps stereo. Leaner, still music, not a voice memo.",
+    kbps: 96,
+    sampleRate: 44100,
+    channels: 2,
   },
 ];
 
@@ -111,11 +113,10 @@ export function formatDuration(seconds: number): string {
   return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
 }
 
-/** Bytes of the 16-bit PCM WAV this preset actually writes. */
+/** Bytes of the MP3 this preset actually writes. */
 export function estimateBytes(duration: number, quality: Quality): number {
-  if (!duration) return 44;
-  const frames = Math.max(1, Math.ceil(duration * quality.sampleRate));
-  return 44 + frames * quality.channels * 2;
+  if (!duration) return 0;
+  return Math.round((duration * quality.kbps * 1000) / 8);
 }
 
 function decodeText(bytes: Uint8Array): string {
@@ -213,51 +214,40 @@ function mixdown(buffer: AudioBuffer, channels: 1 | 2, sampleRate: number): Prom
   return offline.startRendering();
 }
 
-function writeWav(buffer: AudioBuffer): Blob {
-  const channels = buffer.numberOfChannels;
-  const rate = buffer.sampleRate;
-  const frames = buffer.length;
-  const bytesPerSample = 2;
-  const block = channels * bytesPerSample;
-  const dataSize = frames * block;
-  const out = new ArrayBuffer(44 + dataSize);
-  const view = new DataView(out);
-  const writeStr = (offset: number, text: string) => {
-    for (let i = 0; i < text.length; i += 1) view.setUint8(offset + i, text.charCodeAt(i));
-  };
-  writeStr(0, "RIFF");
-  view.setUint32(4, 36 + dataSize, true);
-  writeStr(8, "WAVE");
-  writeStr(12, "fmt ");
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, channels, true);
-  view.setUint32(24, rate, true);
-  view.setUint32(28, rate * block, true);
-  view.setUint16(32, block, true);
-  view.setUint16(34, 16, true);
-  writeStr(36, "data");
-  view.setUint32(40, dataSize, true);
-  const channelsData = Array.from({ length: channels }, (_, i) => buffer.getChannelData(i));
-  let offset = 44;
-  for (let i = 0; i < frames; i += 1) {
-    for (let c = 0; c < channels; c += 1) {
-      const sample = Math.max(-1, Math.min(1, channelsData[c][i] ?? 0));
-      view.setInt16(offset, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
-      offset += 2;
-    }
+function toInt16(channel: Float32Array): Int16Array {
+  const out = new Int16Array(channel.length);
+  for (let i = 0; i < channel.length; i += 1) {
+    const sample = Math.max(-1, Math.min(1, channel[i] ?? 0));
+    out[i] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
   }
-  return new Blob([out], { type: "audio/wav" });
+  return out;
 }
 
 export async function renderExport(track: LoadedTrack, quality: Quality): Promise<Blob> {
   const mixed = await mixdown(track.buffer, quality.channels, quality.sampleRate);
-  return writeWav(mixed);
+  const left = toInt16(mixed.getChannelData(0));
+  const right = quality.channels === 2 ? toInt16(mixed.getChannelData(1)) : left;
+  const encoder = new Mp3Encoder(quality.channels, quality.sampleRate, quality.kbps);
+  const block = 1152;
+  const parts: ArrayBuffer[] = [];
+  for (let i = 0; i < left.length; i += block) {
+    const chunk =
+      quality.channels === 2
+        ? encoder.encodeBuffer(left.subarray(i, i + block), right.subarray(i, i + block))
+        : encoder.encodeBuffer(left.subarray(i, i + block));
+    if (chunk.length > 0) parts.push(Uint8Array.from(chunk).buffer);
+    if (i > 0 && i % (block * 400) === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  }
+  const tail = encoder.flush();
+  if (tail.length > 0) parts.push(Uint8Array.from(tail).buffer);
+  return new Blob(parts, { type: "audio/mpeg" });
 }
 
 export function outputName(fileName: string): string {
   const base = fileName.replace(/\.[^.]+$/, "") || "audio";
-  return `${base}.imbalanced.wav`;
+  return `${base}.imbalanced.mp3`;
 }
 
 function writeString(view: DataView, offset: number, text: string) {

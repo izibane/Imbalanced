@@ -1,41 +1,42 @@
 import { i as __toESM } from "../_runtime.mjs";
 import { L as require_react, v as require_jsx_runtime } from "../_libs/@tanstack/react-router+[...].mjs";
 import { a as Minus, c as Check, i as RotateCcw, l as AudioLines, o as Folder, r as Square, s as FileAudio, t as X } from "../_libs/lucide-react.mjs";
-//#region node_modules/.nitro/vite/services/ssr/assets/routes-Re-P-66W.js
+import { t as Sr } from "../_libs/breezystack__lamejs.mjs";
+//#region node_modules/.nitro/vite/services/ssr/assets/routes-BSq4d04c.js
 var import_react = /* @__PURE__ */ __toESM(require_react());
 var import_jsx_runtime = require_jsx_runtime();
 var QUALITIES = [
 	{
 		id: "best",
 		label: "Best quality",
-		hint: "Keeps stereo and full rate. Smallest change you will notice.",
+		hint: "256 kbps stereo MP3. Closest to the original.",
 		kbps: 256,
-		sampleRate: 48e3,
+		sampleRate: 44100,
 		channels: 2
 	},
 	{
 		id: "most",
 		label: "Most quality",
-		hint: "Still easy to live with. The everyday HandBrake-style default.",
-		kbps: 160,
+		hint: "192 kbps stereo. The everyday default. Hard to tell from the source.",
+		kbps: 192,
 		sampleRate: 44100,
 		channels: 2
 	},
 	{
 		id: "smaller",
 		label: "Smaller size",
-		hint: "Folds to mono and a lower rate. Fine for speech and casual listening.",
-		kbps: 96,
-		sampleRate: 32e3,
-		channels: 1
+		hint: "128 kbps stereo. Clear on speakers and headphones.",
+		kbps: 128,
+		sampleRate: 44100,
+		channels: 2
 	},
 	{
 		id: "smallest",
 		label: "Smallest size",
-		hint: "Voice-memo territory. Use when the file has to travel light.",
-		kbps: 48,
-		sampleRate: 22050,
-		channels: 1
+		hint: "96 kbps stereo. Leaner, still music, not a voice memo.",
+		kbps: 96,
+		sampleRate: 44100,
+		channels: 2
 	}
 ];
 var AUDIO_EXT = /* @__PURE__ */ new Set([
@@ -87,10 +88,10 @@ function formatDuration(seconds) {
 	const ss = String(s).padStart(2, "0");
 	return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
 }
-/** Bytes of the 16-bit PCM WAV this preset actually writes. */
+/** Bytes of the MP3 this preset actually writes. */
 function estimateBytes(duration, quality) {
-	if (!duration) return 44;
-	return 44 + Math.max(1, Math.ceil(duration * quality.sampleRate)) * quality.channels * 2;
+	if (!duration) return 0;
+	return Math.round(duration * quality.kbps * 1e3 / 8);
 }
 function decodeText(bytes) {
 	const utf8 = bytes[0] === 3;
@@ -173,44 +174,32 @@ function mixdown(buffer, channels, sampleRate) {
 	source.start(0);
 	return offline.startRendering();
 }
-function writeWav(buffer) {
-	const channels = buffer.numberOfChannels;
-	const rate = buffer.sampleRate;
-	const frames = buffer.length;
-	const block = channels * 2;
-	const dataSize = frames * block;
-	const out = new ArrayBuffer(44 + dataSize);
-	const view = new DataView(out);
-	const writeStr = (offset, text) => {
-		for (let i = 0; i < text.length; i += 1) view.setUint8(offset + i, text.charCodeAt(i));
-	};
-	writeStr(0, "RIFF");
-	view.setUint32(4, 36 + dataSize, true);
-	writeStr(8, "WAVE");
-	writeStr(12, "fmt ");
-	view.setUint32(16, 16, true);
-	view.setUint16(20, 1, true);
-	view.setUint16(22, channels, true);
-	view.setUint32(24, rate, true);
-	view.setUint32(28, rate * block, true);
-	view.setUint16(32, block, true);
-	view.setUint16(34, 16, true);
-	writeStr(36, "data");
-	view.setUint32(40, dataSize, true);
-	const channelsData = Array.from({ length: channels }, (_, i) => buffer.getChannelData(i));
-	let offset = 44;
-	for (let i = 0; i < frames; i += 1) for (let c = 0; c < channels; c += 1) {
-		const sample = Math.max(-1, Math.min(1, channelsData[c][i] ?? 0));
-		view.setInt16(offset, sample < 0 ? sample * 32768 : sample * 32767, true);
-		offset += 2;
+function toInt16(channel) {
+	const out = new Int16Array(channel.length);
+	for (let i = 0; i < channel.length; i += 1) {
+		const sample = Math.max(-1, Math.min(1, channel[i] ?? 0));
+		out[i] = sample < 0 ? sample * 32768 : sample * 32767;
 	}
-	return new Blob([out], { type: "audio/wav" });
+	return out;
 }
 async function renderExport(track, quality) {
-	return writeWav(await mixdown(track.buffer, quality.channels, quality.sampleRate));
+	const mixed = await mixdown(track.buffer, quality.channels, quality.sampleRate);
+	const left = toInt16(mixed.getChannelData(0));
+	const right = quality.channels === 2 ? toInt16(mixed.getChannelData(1)) : left;
+	const encoder = new Sr(quality.channels, quality.sampleRate, quality.kbps);
+	const block = 1152;
+	const parts = [];
+	for (let i = 0; i < left.length; i += block) {
+		const chunk = quality.channels === 2 ? encoder.encodeBuffer(left.subarray(i, i + block), right.subarray(i, i + block)) : encoder.encodeBuffer(left.subarray(i, i + block));
+		if (chunk.length > 0) parts.push(Uint8Array.from(chunk).buffer);
+		if (i > 0 && i % (block * 400) === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+	}
+	const tail = encoder.flush();
+	if (tail.length > 0) parts.push(Uint8Array.from(tail).buffer);
+	return new Blob(parts, { type: "audio/mpeg" });
 }
 function outputName(fileName) {
-	return `${fileName.replace(/\.[^.]+$/, "") || "audio"}.imbalanced.wav`;
+	return `${fileName.replace(/\.[^.]+$/, "") || "audio"}.imbalanced.mp3`;
 }
 function writeString(view, offset, text) {
 	for (let i = 0; i < text.length; i += 1) view.setUint8(offset + i, text.charCodeAt(i));
@@ -309,7 +298,7 @@ function Imbalanced() {
 	const [place, setPlace] = (0, import_react.useState)("");
 	const [savedAs, setSavedAs] = (0, import_react.useState)("");
 	const [savedBytes, setSavedBytes] = (0, import_react.useState)(0);
-	const [shell, setShell] = (0, import_react.useState)(detectShell);
+	const [shell] = (0, import_react.useState)(detectShell);
 	const [windowMode, setWindowMode] = (0, import_react.useState)("open");
 	const [folderId, setFolderId] = (0, import_react.useState)("music");
 	const [askSave, setAskSave] = (0, import_react.useState)(false);
@@ -322,7 +311,7 @@ function Imbalanced() {
 	}, [track, quality]);
 	const savedRatio = track && estimate > 0 ? Math.round((1 - estimate / track.bytes) * 100) : 0;
 	function joinPath(dir, name) {
-		const file = name.endsWith(".wav") ? name : `${name}.wav`;
+		const file = name.endsWith(".mp3") ? name : `${name}.mp3`;
 		return shell === "windows" ? `${dir}\\${file}` : `${dir}/${file}`;
 	}
 	async function ingest(file) {
@@ -365,7 +354,7 @@ function Imbalanced() {
 		setPhase("working");
 		try {
 			const blob = await renderExport(track, quality);
-			saveBlob(blob, name.endsWith(".wav") ? name : `${name}.wav`);
+			saveBlob(blob, name.endsWith(".mp3") ? name : `${name}.mp3`);
 			setSavedAs(full);
 			setSavedBytes(blob.size);
 			setPhase("done");
@@ -380,21 +369,9 @@ function Imbalanced() {
 		children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 			className: "mx-auto flex min-h-screen w-full flex-col " + (maximized ? "max-w-none p-0" : "max-w-3xl px-3 py-6 sm:px-6 sm:py-10"),
 			children: [
-				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "mb-3 flex items-center justify-between gap-3 px-1",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-						className: "text-sm text-muted",
-						children: shell === "linux" ? "Bazzite shell" : "Windows shell"
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-						className: "flex rounded-full bg-surface p-1 ring-1 ring-line",
-						children: ["linux", "windows"].map((item) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-							type: "button",
-							"aria-pressed": shell === item,
-							onClick: () => setShell(item),
-							className: "h-9 rounded-full px-3 text-sm font-semibold " + (shell === item ? "bg-ink text-accent-ink" : "text-muted"),
-							children: item === "linux" ? "Linux" : "Windows"
-						}, item))
-					})]
+				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+					className: "mb-3 px-1 text-sm text-muted",
+					children: shell === "linux" ? "Linux" : "Windows"
 				}),
 				windowMode === "closed" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 					type: "button",
@@ -602,12 +579,10 @@ function Imbalanced() {
 														children: [
 															"About ",
 															formatBytes(estimate),
-															" as a ",
-															quality.channels === 1 ? "mono" : "stereo",
-															" ",
-															(quality.sampleRate / 1e3).toFixed(quality.sampleRate % 1e3 === 0 ? 0 : 1),
-															" kHz WAV.",
-															savedRatio > 2 ? " Uncompressed sources shrink the most." : " Already-compressed files may not get smaller as WAV."
+															" · ",
+															quality.kbps,
+															" kbps stereo MP3.",
+															savedRatio > 2 ? " Already-compressed files only shrink when this is below their bitrate." : " This preset is not smaller than the file you loaded."
 														]
 													}),
 													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
@@ -674,7 +649,7 @@ function Imbalanced() {
 													savedAs,
 													" · ",
 													formatBytes(savedBytes),
-													savedBytes < track.bytes ? ` · ${Math.round((1 - savedBytes / track.bytes) * 100)}% smaller than the original` : " · PCM render is larger than an already-compressed source. Use a tighter preset."
+													savedBytes < track.bytes ? ` · ${Math.round((1 - savedBytes / track.bytes) * 100)}% smaller than the original` : " · This preset is not smaller than the file you loaded. Pick a lower quality."
 												]
 											}),
 											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
@@ -739,7 +714,7 @@ function Imbalanced() {
 									}),
 									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 										className: "mt-2 truncate text-xs text-muted",
-										children: joinPath(folder.path, place || "audio.wav")
+										children: joinPath(folder.path, place || "audio.mp3")
 									}),
 									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 										className: "mt-4 flex gap-2",
