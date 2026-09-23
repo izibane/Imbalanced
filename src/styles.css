@@ -1,0 +1,34 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Figtree", system-ui, sans-serif;
+  --color-bg: #efeae2;
+  --color-surface: #fffcf8;
+  --color-ink: #1c1916;
+  --color-muted: #746b62;
+  --color-line: #e4dcd1;
+  --color-accent: #c4532a;
+  --color-accent-ink: #fff8f4;
+  --color-good: #2f6b4f;
+  --color-warn: #8a5a12;
+  --radius-card: 1.75rem;
+  --radius-control: 1rem;
+}
+
+@layer base {
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+
+  html,
+  body {
+    background: var(--color-bg);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+  }
+
+  input[type="range"] {
+    accent-color: var(--color-accent);
+  }
+}
