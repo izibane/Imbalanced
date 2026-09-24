@@ -10,11 +10,21 @@ import {
   outputName,
   renderExport,
   saveBlob,
-  type LoadedTrack,
   type QualityId,
+  type Tags,
 } from "@/lib/audio";
+import { zipStored } from "@/lib/zip";
 
 type Phase = "pick" | "reading" | "bad" | "review" | "working" | "done";
+type BatchItem = {
+  file: File;
+  fileName: string;
+  bytes: number;
+  duration: number;
+  sampleRate: number;
+  channels: number;
+  tags: Tags;
+};
 type Shell = "linux" | "windows";
 type WindowMode = "open" | "max" | "min" | "closed";
 
@@ -40,7 +50,9 @@ export function Imbalanced() {
   const [phase, setPhase] = useState<Phase>("pick");
   const [dragOver, setDragOver] = useState(false);
   const [error, setError] = useState("");
-  const [track, setTrack] = useState<LoadedTrack | null>(null);
+  const [tracks, setTracks] = useState<BatchItem[]>([]);
+  const [progress, setProgress] = useState("");
+  const [asZip, setAsZip] = useState(true);
   const [qualityId, setQualityId] = useState<QualityId>("most");
   const [place, setPlace] = useState("");
   const [savedAs, setSavedAs] = useState("");
@@ -54,68 +66,124 @@ export function Imbalanced() {
   const folders = PLACES[shell];
   const folder = folders.find((item) => item.id === folderId) ?? folders[0];
 
-  const estimate = useMemo(() => {
-    if (!track) return 0;
-    return estimateBytes(track.duration, quality);
-  }, [track, quality]);
+  const estimate = useMemo(
+    () => tracks.reduce((sum, item) => sum + estimateBytes(item.duration, quality), 0),
+    [tracks, quality],
+  );
+  const sourceBytes = useMemo(() => tracks.reduce((sum, item) => sum + item.bytes, 0), [tracks]);
 
-  const savedRatio = track && estimate > 0 ? Math.round((1 - estimate / track.bytes) * 100) : 0;
+  const savedRatio = sourceBytes && estimate > 0 ? Math.round((1 - estimate / sourceBytes) * 100) : 0;
 
   function joinPath(dir: string, name: string) {
-    const file = name.endsWith(".mp3") ? name : `${name}.mp3`;
+    const file = fileLabel(name, asZip);
     return shell === "windows" ? `${dir}\\${file}` : `${dir}/${file}`;
   }
 
-  async function ingest(file: File) {
+  function fileLabel(name: string, zip: boolean) {
+    if (tracks.length > 1 && zip) {
+      const base = name.replace(/\.[^.]+$/, "") || "imbalanced";
+      return name.endsWith(".zip") ? name : `${base}.zip`;
+    }
+    return name.endsWith(".mp3") ? name : `${name}.mp3`;
+  }
+
+  async function ingest(files: File[]) {
     setError("");
     setAskSave(false);
-    if (!isCompatibleFile(file)) {
-      setTrack(null);
+    const chosen = files.filter((file) => file.size > 0);
+    if (chosen.length === 0) return;
+    const compatible = chosen.filter(isCompatibleFile);
+    if (compatible.length === 0) {
+      setTracks([]);
       setPhase("bad");
-      setError("Invalid file format: " + file.type + ". [0]");
+      setError("Invalid file format. [0]");
       return;
     }
     setPhase("reading");
-    try {
-      const loaded = await loadTrack(file);
-      if (!Number.isFinite(loaded.duration) || loaded.duration <= 0) {
-        throw new Error("Invalid file duration. [1]");
+    const loaded: BatchItem[] = [];
+    const skipped: string[] = [];
+    for (let i = 0; i < compatible.length; i += 1) {
+      const file = compatible[i];
+      setProgress(`Reading ${i + 1} of ${compatible.length}`);
+      try {
+        const track = await loadTrack(file);
+        if (!Number.isFinite(track.duration) || track.duration <= 0) throw new Error("duration");
+        loaded.push({
+          file,
+          fileName: track.fileName,
+          bytes: track.bytes,
+          duration: track.duration,
+          sampleRate: track.sampleRate,
+          channels: track.channels,
+          tags: track.tags,
+        });
+      } catch {
+        skipped.push(file.name);
       }
-      setTrack(loaded);
-      setPlace(outputName(file.name));
-      setQualityId("most");
-      setPhase("review");
-    } catch {
-      setTrack(null);
-      setPhase("bad");
-      setError("The app could not decode this file. Try WAV, MP3, FLAC, Ogg, or M4A. [2]");
     }
+    if (loaded.length === 0) {
+      setTracks([]);
+      setProgress("");
+      setPhase("bad");
+      setError("The app could not decode these files. Try WAV, MP3, FLAC, Ogg, or M4A. [2]");
+      return;
+    }
+    setTracks(loaded);
+    setPlace(loaded.length > 1 ? "imbalanced.zip" : outputName(loaded[0].fileName));
+    setAsZip(loaded.length > 1);
+    setQualityId("most");
+    setProgress("");
+    setError(
+      skipped.length > 0
+        ? `Skipped ${skipped.length} file${skipped.length === 1 ? "" : "s"} that could not be read. [2]`
+        : "",
+    );
+    setPhase("review");
   }
 
   function reset() {
     setPhase("pick");
-    setTrack(null);
+    setTracks([]);
     setError("");
     setPlace("");
     setSavedAs("");
     setSavedBytes(0);
     setAskSave(false);
+    setProgress("");
   }
 
   async function confirm() {
-    if (!track) return;
-    const name = place.trim() || outputName(track.fileName);
-    const full = joinPath(folder.path, name);
+    if (tracks.length === 0) return;
+    const zip = tracks.length > 1 && asZip;
+    const label = fileLabel(place.trim() || (zip ? "imbalanced.zip" : outputName(tracks[0].fileName)), zip);
+    const full = joinPath(folder.path, label);
     setAskSave(false);
     setPhase("working");
     try {
-      const blob = await renderExport(track, quality);
-      const file = name.endsWith(".mp3") ? name : `${name}.mp3`;
-      saveBlob(blob, file);
+      const encoded: { name: string; data: Uint8Array }[] = [];
+      for (let i = 0; i < tracks.length; i += 1) {
+        setProgress(`Encoding ${i + 1} of ${tracks.length}`);
+        const loaded = await loadTrack(tracks[i].file);
+        const blob = await renderExport(loaded, quality);
+        encoded.push({ name: outputName(tracks[i].fileName), data: new Uint8Array(await blob.arrayBuffer()) });
+      }
+      if (zip) {
+        const archive = zipStored(encoded);
+        saveBlob(archive, label);
+        setSavedBytes(archive.size);
+      } else {
+        let total = 0;
+        for (const part of encoded) {
+          total += part.data.byteLength;
+          saveBlob(new Blob([part.data.slice()], { type: "audio/mpeg" }), part.name);
+        }
+        setSavedBytes(total);
+      }
       setSavedAs(full);
-      setSavedBytes(blob.size);
+      setProgress("");
       setPhase("done");
     } catch {
+      setProgress("");
       setPhase("review");
       setError("Could not write the file. Pick the folder again, or try another name. [3]");
     }
@@ -213,8 +281,8 @@ export function Imbalanced() {
                       onDrop={(event) => {
                         event.preventDefault();
                         setDragOver(false);
-                        const file = event.dataTransfer.files[0];
-                        if (file) void ingest(file);
+                        const file = event.dataTransfer.files;
+                        if (file.length) void ingest([...file]);
                       }}
                       className={
                         "flex min-h-56 cursor-pointer flex-col items-center justify-center rounded-card border-2 border-dashed px-6 py-10 text-center transition-colors " +
@@ -222,23 +290,24 @@ export function Imbalanced() {
                       }
                     >
                       <FileAudio className="mb-4 size-8 text-accent" strokeWidth={2} />
-                      <span className="text-lg font-semibold">Drop an audio file</span>
+                      <span className="text-lg font-semibold">Drop audio files</span>
                       <span className="mt-2 max-w-xs text-sm leading-relaxed text-muted">
-                        WAV, MP3, FLAC, Ogg, M4A. Imbalanced reads the length and tags, then estimates the shrink.
+                        One track or a whole folder of WAV, MP3, FLAC, Ogg, and M4A. They compress together.
                       </span>
                       <input
                         type="file"
+                        multiple
                         accept="audio/*,.wav,.mp3,.flac,.ogg,.opus,.m4a,.aac,.aiff"
                         className="sr-only"
                         onChange={(event) => {
-                          const file = event.target.files?.[0];
-                          if (file) void ingest(file);
+                          const picked = event.target.files;
+                          if (picked?.length) void ingest([...picked]);
                           event.target.value = "";
                         }}
                       />
                     </label>
                     {phase === "reading" ? (
-                      <p className="mt-4 text-center text-sm text-muted">Reading audio and tags…</p>
+                      <p className="mt-4 text-center text-sm text-muted">{progress || "Reading audio and tags…"}</p>
                     ) : null}
                     {phase === "bad" ? (
                       <p className="mt-4 rounded-control bg-bg px-4 py-3 text-sm text-warn" role="alert">
@@ -248,51 +317,66 @@ export function Imbalanced() {
                   </div>
                 ) : null}
 
-                {track && (phase === "review" || phase === "working") ? (
+                {tracks.length > 0 && (phase === "review" || phase === "working") ? (
                   <div className="flex flex-col gap-4">
                     <article className="rounded-card bg-bg p-5 ring-1 ring-line">
-                      <p className="text-xs font-semibold uppercase tracking-wider text-muted">Loaded</p>
+                      <p className="text-xs font-semibold uppercase tracking-wider text-muted">
+                        {tracks.length === 1 ? "Loaded" : `${tracks.length} files`}
+                      </p>
                       <h2 className="mt-2 truncate text-2xl font-semibold">
-                        {track.tags.title || track.fileName}
+                        {tracks.length === 1 ? tracks[0].tags.title || tracks[0].fileName : `${formatBytes(sourceBytes)} total`}
                       </h2>
-                      <dl className="mt-4 grid grid-cols-2 gap-3 text-sm">
-                        <div>
-                          <dt className="text-muted">File</dt>
-                          <dd className="truncate font-medium">{track.fileName}</dd>
-                        </div>
-                        <div>
-                          <dt className="text-muted">Length</dt>
-                          <dd className="font-medium">{formatDuration(track.duration)}</dd>
-                        </div>
-                        <div>
-                          <dt className="text-muted">Now</dt>
-                          <dd className="font-medium">{formatBytes(track.bytes)}</dd>
-                        </div>
-                        <div>
-                          <dt className="text-muted">Rate</dt>
-                          <dd className="font-medium">
-                            {(track.sampleRate / 1000).toFixed(1)} kHz · {track.channels === 1 ? "mono" : "stereo"}
-                          </dd>
-                        </div>
-                        {track.tags.artist ? (
+                      {tracks.length === 1 ? (
+                        <dl className="mt-4 grid grid-cols-2 gap-3 text-sm">
                           <div>
-                            <dt className="text-muted">Artist</dt>
-                            <dd className="truncate font-medium">{track.tags.artist}</dd>
+                            <dt className="text-muted">File</dt>
+                            <dd className="truncate font-medium">{tracks[0].fileName}</dd>
                           </div>
-                        ) : null}
-                        {track.tags.album ? (
                           <div>
-                            <dt className="text-muted">Album</dt>
-                            <dd className="truncate font-medium">{track.tags.album}</dd>
+                            <dt className="text-muted">Length</dt>
+                            <dd className="font-medium">{formatDuration(tracks[0].duration)}</dd>
                           </div>
-                        ) : null}
-                        {track.tags.year ? (
                           <div>
-                            <dt className="text-muted">Year</dt>
-                            <dd className="font-medium">{track.tags.year}</dd>
+                            <dt className="text-muted">Now</dt>
+                            <dd className="font-medium">{formatBytes(tracks[0].bytes)}</dd>
                           </div>
-                        ) : null}
-                      </dl>
+                          <div>
+                            <dt className="text-muted">Rate</dt>
+                            <dd className="font-medium">
+                              {(tracks[0].sampleRate / 1000).toFixed(1)} kHz · {tracks[0].channels === 1 ? "mono" : "stereo"}
+                            </dd>
+                          </div>
+                          {tracks[0].tags.artist ? (
+                            <div>
+                              <dt className="text-muted">Artist</dt>
+                              <dd className="truncate font-medium">{tracks[0].tags.artist}</dd>
+                            </div>
+                          ) : null}
+                          {tracks[0].tags.album ? (
+                            <div>
+                              <dt className="text-muted">Album</dt>
+                              <dd className="truncate font-medium">{tracks[0].tags.album}</dd>
+                            </div>
+                          ) : null}
+                          {tracks[0].tags.year ? (
+                            <div>
+                              <dt className="text-muted">Year</dt>
+                              <dd className="font-medium">{tracks[0].tags.year}</dd>
+                            </div>
+                          ) : null}
+                        </dl>
+                      ) : (
+                        <ul className="mt-4 max-h-48 overflow-y-auto text-sm">
+                          {tracks.map((item) => (
+                            <li key={item.fileName + item.bytes} className="flex justify-between gap-3 border-b border-line py-2">
+                              <span className="truncate font-medium">{item.tags.title || item.fileName}</span>
+                              <span className="shrink-0 text-muted">
+                                {formatDuration(item.duration)} · {formatBytes(item.bytes)}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
                     </article>
 
                     <article className="rounded-card bg-bg p-5 ring-1 ring-line">
@@ -347,7 +431,7 @@ export function Imbalanced() {
                         disabled={phase === "working"}
                         className="h-12 flex-1 rounded-control bg-accent text-sm font-semibold text-accent-ink disabled:opacity-60"
                       >
-                        {phase === "working" ? "Processing…" : "Choose where to save"}
+                        {phase === "working" ? progress || "Processing…" : "Choose where to save"}
                       </button>
                     </div>
                     {error ? (
@@ -358,7 +442,7 @@ export function Imbalanced() {
                   </div>
                 ) : null}
 
-                {phase === "done" && track ? (
+                {phase === "done" && tracks.length > 0 ? (
                   <div className="rounded-card bg-bg p-5 ring-1 ring-line">
                     <span className="grid size-12 place-items-center rounded-full bg-good text-accent-ink">
                       <Check className="size-7" strokeWidth={2.5} />
@@ -366,9 +450,9 @@ export function Imbalanced() {
                     <h2 className="mt-2 text-2xl font-semibold">Exported</h2>
                     <p className="mt-2 text-sm leading-relaxed text-muted">
                       {savedAs} · {formatBytes(savedBytes)}
-                      {savedBytes < track.bytes
-                        ? ` · ${Math.round((1 - savedBytes / track.bytes) * 100)}% smaller than the original (${formatBytes(track.bytes)})`
-                        : " · This preset isn't smaller than the file you loaded. Pick a lower quality."}
+                      {savedBytes < sourceBytes
+                        ? ` · ${Math.round((1 - savedBytes / sourceBytes) * 100)}% smaller than the original (${formatBytes(sourceBytes)})`
+                        : " · This preset isn't smaller than the files you loaded. Pick a lower quality."}
                     </p>
                     <button
                       type="button"
@@ -376,7 +460,7 @@ export function Imbalanced() {
                       className="mt-4 inline-flex h-12 items-center gap-2 rounded-control bg-ink px-5 text-sm font-semibold text-accent-ink"
                     >
                       <RotateCcw className="size-4" />
-                      Compress another file
+                      Compress more files
                     </button>
                   </div>
                 ) : null}
@@ -430,6 +514,21 @@ export function Imbalanced() {
                       className="mt-2 h-12 w-full rounded-control bg-bg px-3 text-sm font-medium ring-1 ring-line outline-none"
                     />
                   </label>
+                  {tracks.length > 1 ? (
+                    <label className="mt-4 flex items-center gap-3 text-sm font-semibold">
+                      <input
+                        type="checkbox"
+                        checked={asZip}
+                        onChange={(event) => {
+                          const next = event.target.checked;
+                          setAsZip(next);
+                          setPlace(next ? "imbalanced.zip" : outputName(tracks[0].fileName));
+                        }}
+                        className="size-5"
+                      />
+                      Save as one zip
+                    </label>
+                  ) : null}
                   <p className="mt-2 truncate text-xs text-muted">{joinPath(folder.path, place || "audio.mp3")}</p>
                   <div className="mt-4 flex gap-2">
                     <button
