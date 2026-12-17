@@ -7,7 +7,7 @@ The same interface runs in a browser, as a Linux AppImage, as a Windows executab
 ## What it can do
 
 - Open one audio file, several files, or a folder of files.
-- Compress more than one song at the same time. Each worker thread encodes one song. The Settings control is how many of those threads run, from 1 up to the number of cores the device reports (`navigator.hardwareConcurrency`, capped at 32). Songs beyond that wait in a queue.
+- Compress more than one song at the same time. Each worker thread encodes one song. The Settings control is how many of those threads run, from 1 up to the number of cores the device reports (`navigator.hardwareConcurrency`, capped at 32). The default is two cores below that count, and at least one: 2 cores use 1 thread, 8 cores use 6. Songs beyond that wait in a queue. A thread count you already saved is kept.
 - Decode files the platform Web Audio decoder accepts. The picker accepts WAV, MP3, FLAC, Ogg, Opus, M4A, AAC, AIFF, WebM, and CAF. WAV and MP3 are the formats that decode reliably. The others succeed only when that platform's decoder supports them. Android follows the system WebView, which does not support every format Chromium does.
 - Change the export quality. Output is always stereo MP3 at 44.1 kHz. The presets are:
 
@@ -77,6 +77,10 @@ This produces a zip in `release/` with `Imbalanced.exe` and the files it needs. 
 
 Both commands need network access the first time, because Electron downloads its runtime.
 
+## Publish a release
+
+Releases are not created from pull requests. To publish one yourself, merge to `main`, then in GitHub open **Actions → Release → Run workflow** and choose `main`. The workflow reads `version` from `package.json` and uploads a Linux AppImage, a Windows zip, and a debug-signed Android APK to a GitHub release tagged `v<version>`. Bump `version` before you run it. If that tag already exists, the workflow stops.
+
 ## Android
 
 Needs JDK 21, Android SDK platform 36, build-tools 36, and platform-tools. `ANDROID_HOME` must point at the SDK. Capacitor 8 is what this repo uses, because Capacitor 9's CLI requires Node 24.
@@ -89,7 +93,7 @@ cd android && ./gradlew assembleDebug
 
 The APK is `android/app/build/outputs/apk/debug/app-debug.apk`. It is debug-signed so it can be installed without a release keystore in the repository. There is no Android emulator in this environment, so the APK was checked as a package (application id `app.imbalanced.compressor`, min SDK 24, target SDK 36) and was not installed on a device. On Android the export is written under Documents and the share sheet opens. A blob download from the WebView does not reach the system download manager.
 
-On Android, Choose files opens the system document picker with multiple selection, and Choose folder opens the system folder picker. Audio files in subfolders are included. The WebView file input cannot do either of those reliably, so the Android app does not use it. Desktop and browser builds still use the page's file and folder inputs.
+On Android, Choose files opens the system document picker with multiple selection, and Choose folder opens the system folder picker. Audio files in subfolders are included. Choose files and Choose folder stay disabled until that read finishes, so the same folder cannot be started twice. The WebView file input cannot select a folder reliably, so the Android app does not use it. The list reads length from MP3, WAV, FLAC, and M4A headers, several songs at once, using the same thread count as compression. Other formats are decoded to learn the length, also several at a time. Desktop and browser builds still use the page's file and folder inputs.
 
 ## Contributing
 

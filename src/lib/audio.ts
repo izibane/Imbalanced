@@ -1,3 +1,4 @@
+import { readMediaInfo } from "@/lib/media-info";
 import { audioBlob, encodeMp3 } from "@/lib/mp3-encode";
 import { preservedTag, readTags, type Tags } from "@/lib/tags";
 
@@ -117,15 +118,53 @@ export function estimateBytes(duration: number, quality: Quality): number {
   return Math.round((duration * quality.kbps * 1000) / 8);
 }
 
+export type TrackInfo = {
+  fileName: string;
+  bytes: number;
+  duration: number;
+  sampleRate: number;
+  channels: number;
+  tags: Tags;
+  tagBytes: Uint8Array | null;
+};
+
+function copyBytes(raw: Uint8Array): ArrayBuffer {
+  return raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer;
+}
+
+/** Length and tags for the list. Uses the file header so a folder is not decoded one song at a time. */
+export async function loadTrackInfo(file: File): Promise<TrackInfo> {
+  const raw = new Uint8Array(await file.arrayBuffer());
+  const tags = readTags(raw);
+  const tagBytes = preservedTag(raw);
+  const info = readMediaInfo(raw);
+  if (info && info.duration > 0 && info.sampleRate > 0 && info.channels > 0) {
+    return { fileName: file.name, bytes: file.size, ...info, tags, tagBytes };
+  }
+  const ctx = new AudioContext();
+  try {
+    const buffer = await ctx.decodeAudioData(copyBytes(raw));
+    return {
+      fileName: file.name,
+      bytes: file.size,
+      duration: buffer.duration,
+      sampleRate: buffer.sampleRate,
+      channels: buffer.numberOfChannels,
+      tags,
+      tagBytes,
+    };
+  } finally {
+    await ctx.close();
+  }
+}
+
 export async function loadTrack(file: File): Promise<LoadedTrack> {
   const raw = new Uint8Array(await file.arrayBuffer());
   const tags = readTags(raw);
   const tagBytes = preservedTag(raw);
   const ctx = new AudioContext();
   try {
-    const buffer = await ctx.decodeAudioData(
-      raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength),
-    );
+    const buffer = await ctx.decodeAudioData(copyBytes(raw));
     return {
       fileName: file.name,
       bytes: file.size,
