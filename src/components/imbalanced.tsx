@@ -7,6 +7,7 @@ import {
   formatDuration,
   isCompatibleFile,
   loadTrack,
+  loadTrackInfo,
   makeSampleSet,
   outputName,
   renderPcm,
@@ -28,7 +29,7 @@ import {
   type ColorMode,
   type Settings as AppSettings,
 } from "@/lib/settings";
-import { pickNativeAudio } from "@/lib/audio-picker";
+import { nativeAudioPicker, pickNativeAudio } from "@/lib/audio-picker";
 import { applyTags } from "@/lib/tags";
 import { zipStored } from "@/lib/zip";
 
@@ -72,6 +73,9 @@ export function Imbalanced() {
   const [cores, setCores] = useState(4);
   const [hydrated, setHydrated] = useState(false);
   const [live, setLive] = useState<Live>({ done: 0, active: 0, peak: 0 });
+  const [locked, setLocked] = useState(false);
+  const [readPeak, setReadPeak] = useState(0);
+  const lockedRef = useRef(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const folderRef = useRef<HTMLInputElement>(null);
   const cancelRef = useRef(false);
@@ -122,11 +126,39 @@ export function Imbalanced() {
     return outputName(tracks[0]?.fileName ?? "audio");
   }
 
+  function lockPicker(): boolean {
+    if (lockedRef.current) return false;
+    lockedRef.current = true;
+    setLocked(true);
+    return true;
+  }
+
+  function unlockPicker() {
+    lockedRef.current = false;
+    setLocked(false);
+  }
+
   async function choose(kind: "files" | "folder") {
+    if (!lockPicker()) return;
+    setError("");
+    let handoff = false;
     try {
-      const native = await pickNativeAudio(kind);
-      if (native === "cancelled") return;
+      if (nativeAudioPicker()) {
+        setPhase("reading");
+        setProgress(kind === "folder" ? "Reading folder…" : "Reading files…");
+      }
+      const native = await pickNativeAudio(kind, threads, (done, total) => {
+        setPhase("reading");
+        setProgress(`Reading ${done} of ${total}`);
+      });
+      if (native === "cancelled") {
+        setPhase("pick");
+        setProgress("");
+        return;
+      }
       if (native) {
+        setPhase("reading");
+        setProgress(kind === "folder" ? "Reading folder…" : "Reading files…");
         if (native.length === 0) {
           setTracks([]);
           setPhase("bad");
@@ -135,75 +167,106 @@ export function Imbalanced() {
               ? "That folder has no audio files. [0]"
               : "No audio files selected. [0]",
           );
-        } else {
-          void ingest(native);
+          return;
         }
+        await ingest(native, true);
         return;
       }
+      handoff = true;
+      unlockPicker();
+      setPhase("pick");
+      setProgress("");
+      if (kind === "folder") folderRef.current?.click();
+      else fileRef.current?.click();
     } catch {
       setTracks([]);
       setPhase("bad");
       setError("Could not open the file picker. [0]");
-      return;
+    } finally {
+      if (!handoff) unlockPicker();
     }
-    if (kind === "folder") folderRef.current?.click();
-    else fileRef.current?.click();
   }
 
-  async function ingest(files: File[]) {
+  async function ingest(files: File[], alreadyLocked = false) {
+    if (!alreadyLocked && !lockPicker()) return;
     setError("");
     const chosen = files.filter((file) => file.size > 0);
-    if (chosen.length === 0) return;
+    if (chosen.length === 0) {
+      if (!alreadyLocked) unlockPicker();
+      return;
+    }
     const compatible = chosen.filter(isCompatibleFile);
     if (compatible.length === 0) {
       setTracks([]);
       setPhase("bad");
       setError("Invalid file format. [0]");
+      if (!alreadyLocked) unlockPicker();
       return;
     }
     setPhase("reading");
-    const loaded: BatchItem[] = [];
-    const skipped: string[] = [];
-    for (let i = 0; i < compatible.length; i += 1) {
-      const file = compatible[i];
-      setProgress(`Reading ${i + 1} of ${compatible.length}`);
-      try {
-        const track = await loadTrack(file);
-        if (!Number.isFinite(track.duration) || track.duration <= 0) throw new Error("duration");
-        loaded.push({
-          id: `${file.name}:${file.size}:${file.lastModified}:${i}`,
-          file,
-          fileName: track.fileName,
-          bytes: track.bytes,
-          duration: track.duration,
-          sampleRate: track.sampleRate,
-          channels: track.channels,
-          tags: track.tags,
-          status: "ready",
-        });
-      } catch {
-        skipped.push(file.name);
+    setReadPeak(0);
+    let done = 0;
+    let active = 0;
+    let peak = 0;
+    try {
+      const results = await mapPool(compatible, threads, async (file, index) => {
+        active += 1;
+        peak = Math.max(peak, active);
+        setReadPeak(peak);
+        setProgress(
+          `Reading ${done} of ${compatible.length}${active > 1 ? `, ${active} at a time` : ""}`,
+        );
+        try {
+          const track = await loadTrackInfo(file);
+          if (!Number.isFinite(track.duration) || track.duration <= 0) throw new Error("duration");
+          return {
+            id: `${file.name}:${file.size}:${file.lastModified}:${index}`,
+            file,
+            fileName: track.fileName,
+            bytes: track.bytes,
+            duration: track.duration,
+            sampleRate: track.sampleRate,
+            channels: track.channels,
+            tags: track.tags,
+            status: "ready" as const,
+          };
+        } catch {
+          return null;
+        } finally {
+          active -= 1;
+          done += 1;
+          setProgress(
+            `Reading ${done} of ${compatible.length}${active > 1 ? `, ${active} at a time` : ""}`,
+          );
+        }
+      });
+      const loaded: BatchItem[] = [];
+      for (const item of results) {
+        if (item) loaded.push(item);
       }
-    }
-    if (loaded.length === 0) {
-      setTracks([]);
+      const skipped = compatible.length - loaded.length;
+      if (loaded.length === 0) {
+        setTracks([]);
+        setProgress("");
+        setPhase("bad");
+        setError("The app could not decode these files. Try WAV, MP3, FLAC, Ogg, or M4A. [2]");
+        return;
+      }
+      setTracks(loaded);
+      setPlace(loaded.length > 1 ? "imbalanced.zip" : outputName(loaded[0].fileName));
+      setAsZip(loaded.length > 1);
+      setQualityId("most");
       setProgress("");
-      setPhase("bad");
-      setError("The app could not decode these files. Try WAV, MP3, FLAC, Ogg, or M4A. [2]");
-      return;
+      setLive({ done: 0, active: 0, peak: 0 });
+      setError(
+        skipped > 0
+          ? `Skipped ${skipped} file${skipped === 1 ? "" : "s"} that could not be read. [2]`
+          : "",
+      );
+      setPhase("review");
+    } finally {
+      if (!alreadyLocked) unlockPicker();
     }
-    setTracks(loaded);
-    setPlace(loaded.length > 1 ? "imbalanced.zip" : outputName(loaded[0].fileName));
-    setAsZip(loaded.length > 1);
-    setQualityId("most");
-    setProgress("");
-    setLive({ done: 0, active: 0, peak: 0 });
-    setError(
-      skipped.length > 0
-        ? `Skipped ${skipped.length} file${skipped.length === 1 ? "" : "s"} that could not be read. [2]`
-        : "",
-    );
-    setPhase("review");
   }
 
   function reset() {
@@ -343,6 +406,7 @@ export function Imbalanced() {
       className="min-h-screen bg-bg text-ink"
       data-phase={phase}
       data-peak={live.peak}
+      data-read-peak={readPeak}
       data-threads={threads}
     >
       <div className="mx-auto flex min-h-screen w-full max-w-2xl flex-col px-4 py-6 sm:px-6 sm:py-10">
@@ -372,14 +436,18 @@ export function Imbalanced() {
           {phase === "pick" || phase === "bad" || phase === "reading" ? (
             <section className="rounded-card bg-surface p-4 ring-1 ring-line sm:p-6">
               <label
+                onClick={(event) => {
+                  if (lockedRef.current) event.preventDefault();
+                }}
                 onDragOver={(event) => {
                   event.preventDefault();
-                  setDragOver(true);
+                  if (!lockedRef.current) setDragOver(true);
                 }}
                 onDragLeave={() => setDragOver(false)}
                 onDrop={(event) => {
                   event.preventDefault();
                   setDragOver(false);
+                  if (lockedRef.current) return;
                   const dropped = event.dataTransfer.files;
                   if (dropped.length) void ingest([...dropped]);
                 }}
@@ -401,7 +469,7 @@ export function Imbalanced() {
                   className="sr-only"
                   onChange={(event) => {
                     const picked = event.target.files;
-                    if (picked?.length) void ingest([...picked]);
+                    if (!lockedRef.current && picked?.length) void ingest([...picked]);
                     event.target.value = "";
                   }}
                 />
@@ -410,14 +478,16 @@ export function Imbalanced() {
                 <button
                   type="button"
                   onClick={() => void choose("files")}
-                  className="h-11 flex-1 rounded-control bg-accent text-sm font-semibold text-accent-ink"
+                  disabled={locked || phase === "reading"}
+                  className="h-11 flex-1 rounded-control bg-accent text-sm font-semibold text-accent-ink disabled:opacity-50"
                 >
                   Choose files
                 </button>
                 <button
                   type="button"
                   onClick={() => void choose("folder")}
-                  className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-control bg-bg text-sm font-semibold ring-1 ring-line"
+                  disabled={locked || phase === "reading"}
+                  className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-control bg-bg text-sm font-semibold ring-1 ring-line disabled:opacity-50"
                 >
                   <FolderOpen className="size-4" />
                   Choose folder
@@ -429,7 +499,7 @@ export function Imbalanced() {
                   className="sr-only"
                   onChange={(event) => {
                     const picked = event.target.files;
-                    if (picked?.length) void ingest([...picked]);
+                    if (!lockedRef.current && picked?.length) void ingest([...picked]);
                     event.target.value = "";
                   }}
                   {...{ webkitdirectory: "", directory: "" }}
@@ -438,7 +508,8 @@ export function Imbalanced() {
               <button
                 type="button"
                 onClick={() => void ingest(makeSampleSet())}
-                className="mt-3 h-11 w-full rounded-control text-sm font-semibold text-muted"
+                disabled={locked || phase === "reading"}
+                className="mt-3 h-11 w-full rounded-control text-sm font-semibold text-muted disabled:opacity-50"
               >
                 Load 3 sample tracks
               </button>
@@ -735,8 +806,9 @@ export function Imbalanced() {
               />
             </label>
             <p className="mt-1 text-sm leading-relaxed text-muted">
-              {threads} of {cores} {cores === 1 ? "core" : "cores"}. Up to this many songs are
-              compressed at the same time, one worker thread each.
+              {threads} of {cores} {cores === 1 ? "core" : "cores"}. The default leaves two cores
+              free (8 cores start at 6, 2 cores start at 1). Each thread reads or compresses one
+              song at a time. You can still use every core.
             </p>
             <button
               type="button"

@@ -22,6 +22,10 @@ import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * System document picker. The WebView file input cannot select a folder, and
@@ -109,14 +113,42 @@ public class AudioPickerPlugin extends Plugin {
     }
 
     private void resolveCopied(PluginCall call, List<Uri> uris) {
-        JSArray files = new JSArray();
-        for (Uri uri : uris) {
+        int requested = call.getInt("threads", 4);
+        int threads = Math.max(1, Math.min(requested, 8));
+        int total = uris.size();
+        JSObject[] slots = new JSObject[total];
+        AtomicInteger done = new AtomicInteger();
+        int poolSize = total == 0 ? 1 : Math.min(threads, total);
+        ExecutorService pool = Executors.newFixedThreadPool(poolSize);
+        List<Future<?>> jobs = new ArrayList<>();
+        for (int i = 0; i < total; i++) {
+            final int index = i;
+            final Uri uri = uris.get(i);
+            jobs.add(
+                pool.submit(() -> {
+                    try {
+                        slots[index] = copyToCache(uri);
+                    } catch (Exception ignored) {
+                        slots[index] = null;
+                    }
+                    JSObject event = new JSObject();
+                    event.put("done", done.incrementAndGet());
+                    event.put("total", total);
+                    notifyListeners("progress", event);
+                })
+            );
+        }
+        for (Future<?> job : jobs) {
             try {
-                JSObject item = copyToCache(uri);
-                if (item != null) files.put(item);
+                job.get();
             } catch (Exception ignored) {
-                /* Skip a file the provider will not open. */
+                /* The slot stays empty and that song is skipped. */
             }
+        }
+        pool.shutdown();
+        JSArray files = new JSArray();
+        for (JSObject item : slots) {
+            if (item != null) files.put(item);
         }
         JSObject ret = new JSObject();
         ret.put("files", files);

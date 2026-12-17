@@ -1,0 +1,91 @@
+name: Release
+
+# Run this yourself from the Actions tab after merging to main.
+# It is not started by pull requests or by branch pushes.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  desktop:
+    name: Desktop packages
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build:shell
+      - run: npx electron-builder --linux AppImage --win zip --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop
+          path: |
+            release/*.AppImage
+            release/*-win.zip
+          if-no-files-found: error
+
+  android:
+    name: Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: android-actions/setup-android@v3
+      - run: npm ci
+      - run: npm run build:shell
+      - name: Install Android SDK 36
+        run: |
+          sdkmanager --install "platforms;android-36" "build-tools;36.0.0"
+          yes | sdkmanager --licenses >/dev/null || true
+      - name: Point Gradle at the SDK
+        run: echo "sdk.dir=$ANDROID_HOME" > android/local.properties
+      - run: npx cap sync android
+      - run: ./gradlew assembleDebug --no-daemon
+        working-directory: android
+      - name: Name the APK
+        run: |
+          version=$(node -p "require('./package.json').version")
+          cp android/app/build/outputs/apk/debug/app-debug.apk "imbalanced-${version}-debug.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: imbalanced-*-debug.apk
+          if-no-files-found: error
+
+  publish:
+    name: GitHub release
+    needs: [desktop, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist-release
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          tag="v${version}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists. Bump version in package.json first."
+            exit 1
+          fi
+          find dist-release -type f -print
+          gh release create "$tag" \
+            --title "Imbalanced ${version}" \
+            --notes "Built from ${GITHUB_SHA} by the Release workflow." \
+            dist-release/desktop/* \
+            dist-release/android/*
