@@ -14,15 +14,23 @@ function crc32(data: Uint8Array): number {
 function bytesOf(data: Uint8Array): ArrayBuffer {
   return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
 }
-  function dosTime(date: Date): { time: number; day: number } {
+function dosTime(date: Date): { time: number; day: number } {
   const time =
     (date.getHours() << 11) | (date.getMinutes() << 5) | Math.floor(date.getSeconds() / 2);
-  const day =
-    ((date.getFullYear() - 1980) << 9) | ((date.getMonth() + 1) << 5) | date.getDate();
+  const day = ((date.getFullYear() - 1980) << 9) | ((date.getMonth() + 1) << 5) | date.getDate();
   return { time, day };
 }
 
-/** ZIP of already-compressed bytes. Stored, not deflated. */
+/** Bit 11: filename and comment are UTF-8. Windows Explorer requires this for non-ASCII names. */
+const UTF8_NAME = 0x0800;
+
+/**
+ * ZIP of already-compressed bytes. Stored, not deflated.
+ *
+ * Local and central headers must both say method 0. Writing the DOS time at
+ * offset 8 puts that time in the local compression-method field, and Windows
+ * Explorer then refuses the archive (0x80004005).
+ */
 export function zipStored(files: { name: string; data: Uint8Array }[]): Blob {
   const now = dosTime(new Date());
   const locals: ArrayBuffer[] = [];
@@ -41,17 +49,21 @@ export function zipStored(files: { name: string; data: Uint8Array }[]): Blob {
     }
     used.add(name);
     const nameBytes = new TextEncoder().encode(name);
+    const size = file.data.length;
     const crc = crc32(file.data);
     const local = new Uint8Array(30 + nameBytes.length);
     const view = new DataView(local.buffer);
     view.setUint32(0, 0x04034b50, true);
     view.setUint16(4, 20, true);
-    view.setUint16(8, now.time, true);
-    view.setUint16(10, now.day, true);
+    view.setUint16(6, UTF8_NAME, true);
+    view.setUint16(8, 0, true);
+    view.setUint16(10, now.time, true);
+    view.setUint16(12, now.day, true);
     view.setUint32(14, crc, true);
-    view.setUint32(18, file.data.length, true);
-    view.setUint32(22, file.data.length, true);
+    view.setUint32(18, size, true);
+    view.setUint32(22, size, true);
     view.setUint16(26, nameBytes.length, true);
+    view.setUint16(28, 0, true);
     local.set(nameBytes, 30);
 
     const central = new Uint8Array(46 + nameBytes.length);
@@ -59,12 +71,16 @@ export function zipStored(files: { name: string; data: Uint8Array }[]): Blob {
     cv.setUint32(0, 0x02014b50, true);
     cv.setUint16(4, 20, true);
     cv.setUint16(6, 20, true);
+    cv.setUint16(8, UTF8_NAME, true);
+    cv.setUint16(10, 0, true);
     cv.setUint16(12, now.time, true);
     cv.setUint16(14, now.day, true);
     cv.setUint32(16, crc, true);
-    cv.setUint32(20, file.data.length, true);
-    cv.setUint32(24, file.data.length, true);
+    cv.setUint32(20, size, true);
+    cv.setUint32(24, size, true);
     cv.setUint16(28, nameBytes.length, true);
+    cv.setUint16(30, 0, true);
+    cv.setUint16(32, 0, true);
     cv.setUint32(42, offset, true);
     central.set(nameBytes, 46);
 

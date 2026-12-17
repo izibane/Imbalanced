@@ -20,7 +20,7 @@ The same interface runs in a browser, as a Linux AppImage, as a Windows executab
 
   A file that is already an MP3 only gets smaller when the chosen bitrate is below the source bitrate. The app says so before you export.
 
-- Export one MP3 per song, or one `.zip` containing those MP3s. The zip stores the MP3 bytes as they are. It does not deflate them again, so the archive is about the sum of the MP3 sizes plus a small header. Separate downloads are sometimes blocked by the browser; the zip is the reliable batch export.
+- Export one MP3 per song, or one `.zip` containing those MP3s. The zip stores the MP3 bytes as they are (compression method 0 in both the local and central headers) so Windows Explorer can extract it. It does not deflate them again, so the archive is about the sum of the MP3 sizes plus a small header. Separate downloads are sometimes blocked by the browser; the zip is the reliable batch export.
 - Read ID3 title, artist, album, and year when the source has them, and show them in the list. Those tags are not written into the exported MP3.
 - Remember settings on this device (local storage): the Iris theme (the only theme), dark or light mode, and the thread count.
 
@@ -65,7 +65,7 @@ Linux AppImage:
 npm run desktop:linux
 ```
 
-The file is `release/Imbalanced-0.1.0.AppImage`. Mark it executable and run it. The AppImage mounts itself with FUSE (`libfuse.so.2`). If that library is not installed, extract it with `./Imbalanced-0.1.0.AppImage --appimage-extract` and run `squashfs-root/Imbalanced`.
+The file is `release/Imbalanced-<version>.AppImage` (the version in `package.json`). Mark it executable and run it. The AppImage mounts itself with FUSE (`libfuse.so.2`). If that library is not installed, extract it with `--appimage-extract` and run `squashfs-root/Imbalanced`.
 
 Windows:
 
