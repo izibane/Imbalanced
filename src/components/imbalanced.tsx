@@ -28,6 +28,8 @@ import {
   type ColorMode,
   type Settings as AppSettings,
 } from "@/lib/settings";
+import { pickNativeAudio } from "@/lib/audio-picker";
+import { applyTags } from "@/lib/tags";
 import { zipStored } from "@/lib/zip";
 
 type Phase = "pick" | "reading" | "bad" | "review" | "working" | "done";
@@ -118,6 +120,34 @@ export function Imbalanced() {
     if (trimmed.toLowerCase().endsWith(".mp3")) return trimmed;
     if (trimmed) return `${trimmed.replace(/\.[^.]+$/, "") || "audio"}.mp3`;
     return outputName(tracks[0]?.fileName ?? "audio");
+  }
+
+  async function choose(kind: "files" | "folder") {
+    try {
+      const native = await pickNativeAudio(kind);
+      if (native === "cancelled") return;
+      if (native) {
+        if (native.length === 0) {
+          setTracks([]);
+          setPhase("bad");
+          setError(
+            kind === "folder"
+              ? "That folder has no audio files. [0]"
+              : "No audio files selected. [0]",
+          );
+        } else {
+          void ingest(native);
+        }
+        return;
+      }
+    } catch {
+      setTracks([]);
+      setPhase("bad");
+      setError("Could not open the file picker. [0]");
+      return;
+    }
+    if (kind === "folder") folderRef.current?.click();
+    else fileRef.current?.click();
   }
 
   async function ingest(files: File[]) {
@@ -262,6 +292,7 @@ export function Imbalanced() {
               quality.kbps,
             );
           }
+          mp3 = applyTags(mp3, loaded.tagBytes);
           mark(index, "done");
           return { name: outputName(track.fileName), data: mp3 };
         } catch (error) {
@@ -378,14 +409,14 @@ export function Imbalanced() {
               <div className="mt-4 flex flex-col gap-2 sm:flex-row">
                 <button
                   type="button"
-                  onClick={() => fileRef.current?.click()}
+                  onClick={() => void choose("files")}
                   className="h-11 flex-1 rounded-control bg-accent text-sm font-semibold text-accent-ink"
                 >
                   Choose files
                 </button>
                 <button
                   type="button"
-                  onClick={() => folderRef.current?.click()}
+                  onClick={() => void choose("folder")}
                   className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-control bg-bg text-sm font-semibold ring-1 ring-line"
                 >
                   <FolderOpen className="size-4" />
