@@ -32,11 +32,11 @@ Sample tracks in the picker are generated tones. They are there so a batch can b
 - No Postgres, Neon, or app migrations. `npm run build` does not run a database migrator.
 - It is not a hosted product. Packaging targets are the desktop binaries and the Android APK.
 
-The repository still contains the sandbox preview wiring (`npm run dev` on port 8080, and the Vite build preset the preview server expects). That wiring is how the browser UI is checked here. It is not a deploy.
+The repository still contains the sandbox preview wiring (`npm run dev` on port 8080, and the Vite build preset the preview server expects). That wiring is how the browser UI is checked here. It is not a deploy. `.grok/` (agent skills, references, and `app-env.json`) is not part of the app and is not in this repository. With that file absent, sign-in stays off.
 
 ## Run it from source
 
-Node.js 22.
+Node.js 24.
 
 ```sh
 npm ci
@@ -87,7 +87,7 @@ Releases are not created from pull requests. To publish one yourself, merge to `
 
 ## Android
 
-Needs JDK 21, Android SDK platform 36, build-tools 36, and platform-tools. `ANDROID_HOME` must point at the SDK. Capacitor 8 is what this repo uses, because Capacitor 9's CLI requires Node 24.
+Needs JDK 21, Android SDK platform 36, build-tools 36, and platform-tools. `ANDROID_HOME` must point at the SDK. Capacitor 8 is what this repo uses.
 
 ```sh
 npm run build:shell
@@ -95,7 +95,7 @@ npx cap sync android
 cd android && ./gradlew assembleDebug
 ```
 
-The APK is `android/app/build/outputs/apk/debug/app-debug.apk`. It is debug-signed so it can be installed without a release keystore in the repository. There is no Android emulator in this environment, so the APK was checked as a package (application id `app.imbalanced.compressor`, min SDK 24, target SDK 36) and was not installed on a device. On Android the export is written under Documents in 256 KB pieces and the share sheet opens. Writing the whole zip as one base64 string ran the WebView out of memory on a large album. A blob download from the WebView does not reach the system download manager.
+The APK is `android/app/build/outputs/apk/debug/app-debug.apk`. It is debug-signed so it can be installed without a release keystore in the repository. `versionName` is the `version` in `package.json`. `versionCode` is `major × 1000000 + minor × 1000 + patch`, so `0.1.3` is version code `1003`. There is no Android emulator in this environment, so the APK was checked as a package (application id `app.imbalanced.compressor`, min SDK 24, target SDK 36) and was not installed on a device. On Android the export is written to `Documents/Imbalanced` in 256 KB pieces. The share sheet does not open. Writing the whole zip as one base64 string ran the WebView out of memory on a large album. A blob download from the WebView does not reach the system download manager.
 
 On Android, Choose files opens the system document picker with multiple selection, and Choose folder opens the system folder picker. Audio files in subfolders are included. Choose files and Choose folder stay disabled until that read finishes, so the same folder cannot be started twice. The WebView file input cannot select a folder reliably, so the Android app does not use it. The list reads length from MP3, WAV, FLAC, and M4A headers, several songs at once, using the same thread count as compression. Other formats are decoded to learn the length, also several at a time. Desktop and browser builds still use the page's file and folder inputs.
 

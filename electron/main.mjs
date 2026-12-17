@@ -35,6 +35,16 @@ function distRoot() {
   return path.join(__dirname, "..", "dist-shell");
 }
 
+function appTitle() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8"));
+    if (typeof pkg.version === "string" && pkg.version) return `Imbalanced ${pkg.version}`;
+  } catch {
+    // The window still opens if the packaged manifest cannot be read.
+  }
+  return "Imbalanced";
+}
+
 function createWindow() {
   const window = new BrowserWindow({
     width: 1040,
@@ -44,7 +54,7 @@ function createWindow() {
     backgroundColor: "#141218",
     autoHideMenuBar: true,
     show: false,
-    title: "Imbalanced",
+    title: appTitle(),
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,

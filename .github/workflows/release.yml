@@ -13,15 +13,15 @@ jobs:
     name: Desktop packages
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
       - run: npm ci
       - run: npm run build:shell
       - run: npx electron-builder --linux AppImage --win zip --publish never
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: desktop
           path: |
@@ -33,18 +33,18 @@ jobs:
     name: Android APK
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
-      # Do not install the obsolete "tools" package. Current sdkmanager
-      # fails with: Warning: Failed to find package 'tools'
-      - uses: android-actions/setup-android@v3
+      # v4 runs on Node 24. Pass packages explicitly so sdkmanager is not
+      # asked for the removed "tools" package.
+      - uses: android-actions/setup-android@v4
         with:
           packages: platform-tools platforms;android-36 build-tools;36.0.0
       - run: npm ci
@@ -58,7 +58,7 @@ jobs:
         run: |
           version=$(node -p "require('./package.json').version")
           cp android/app/build/outputs/apk/debug/app-debug.apk "imbalanced-${version}-debug.apk"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: android
           path: imbalanced-*-debug.apk
@@ -69,8 +69,8 @@ jobs:
     needs: [desktop, android]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
         with:
           path: dist-release
       - name: Publish

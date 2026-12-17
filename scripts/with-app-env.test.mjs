@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { promisify } from "node:util";
 import {
   APP_ENV_REL_PATH,
+  applyAppEnv,
   mergeAppEnv,
   parseAppEnv,
   projectRoot,
@@ -59,8 +60,9 @@ test("an explicit process-env override wins over the file", () => {
   assert.equal(merged.PATH, "/usr/bin");
 });
 
-test("the template ships auth off", () => {
-  assert.deepEqual(readAppEnv(projectRoot()), { VITE_AUTH_ENABLED: "false" });
+test("auth stays off when app-env.json is absent", () => {
+  assert.equal(applyAppEnv(makeWorkspace()).VITE_AUTH_ENABLED, "false");
+  assert.equal(applyAppEnv(projectRoot()).VITE_AUTH_ENABLED, "false");
 });
 
 test("vite loadEnv resolves the wrapped value", () => {

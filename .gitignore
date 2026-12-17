@@ -1,4 +1,6 @@
 node_modules/
+.grok/
+screenshots/
 .project_id
 .github_repo
 .env
