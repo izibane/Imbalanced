@@ -1,11 +1,7 @@
 import { audioBlob, encodeMp3 } from "@/lib/mp3-encode";
+import { preservedTag, readTags, type Tags } from "@/lib/tags";
 
-export type Tags = {
-  title?: string;
-  album?: string;
-  artist?: string;
-  year?: string;
-};
+export type { Tags };
 
 export type LoadedTrack = {
   fileName: string;
@@ -14,6 +10,8 @@ export type LoadedTrack = {
   sampleRate: number;
   channels: number;
   tags: Tags;
+  /** ID3 bytes to put on the exported MP3. Null when the source had no tags. */
+  tagBytes: Uint8Array | null;
   buffer: AudioBuffer;
 };
 
@@ -119,80 +117,15 @@ export function estimateBytes(duration: number, quality: Quality): number {
   return Math.round((duration * quality.kbps * 1000) / 8);
 }
 
-function decodeText(bytes: Uint8Array): string {
-  const utf8 = bytes[0] === 0x03;
-  const utf16 = bytes[0] === 0x01 || bytes[0] === 0x02;
-  const payload = bytes.subarray(1);
-  try {
-    if (utf16) {
-      const le = bytes[0] === 0x01;
-      return new TextDecoder(le ? "utf-16le" : "utf-16be")
-        .decode(payload)
-        .replace(/\0/g, "")
-        .trim();
-    }
-    if (utf8) return new TextDecoder("utf-8").decode(payload).replace(/\0/g, "").trim();
-  } catch {
-    /* fall through */
-  }
-  return new TextDecoder("latin1").decode(payload).replace(/\0/g, "").trim();
-}
-
-function synchsafe(view: DataView, offset: number): number {
-  return (
-    ((view.getUint8(offset) & 0x7f) << 21) |
-    ((view.getUint8(offset + 1) & 0x7f) << 14) |
-    ((view.getUint8(offset + 2) & 0x7f) << 7) |
-    (view.getUint8(offset + 3) & 0x7f)
-  );
-}
-
-export function readId3(data: ArrayBuffer): Tags {
-  const tags: Tags = {};
-  if (data.byteLength < 10) return tags;
-  const view = new DataView(data);
-  if (view.getUint8(0) !== 0x49 || view.getUint8(1) !== 0x44 || view.getUint8(2) !== 0x33) {
-    return tags;
-  }
-  const version = view.getUint8(3);
-  let offset = 10;
-  const tagSize = synchsafe(view, 6);
-  const end = Math.min(data.byteLength, 10 + tagSize);
-  if ((view.getUint8(5) & 0x40) !== 0 && version === 4 && offset + 4 <= end) {
-    offset += synchsafe(view, offset);
-  }
-  const wanted = new Set(["TIT2", "TALB", "TPE1", "TDRC", "TYER", "TIT1"]);
-  while (offset + 10 <= end) {
-    const id = String.fromCharCode(
-      view.getUint8(offset),
-      view.getUint8(offset + 1),
-      view.getUint8(offset + 2),
-      view.getUint8(offset + 3),
-    );
-    if (id === "\0\0\0\0" || !/^[A-Z0-9]{4}$/.test(id)) break;
-    const size = version === 4 ? synchsafe(view, offset + 4) : view.getUint32(offset + 4);
-    const frameStart = offset + 10;
-    if (size <= 0 || frameStart + size > data.byteLength) break;
-    if (wanted.has(id)) {
-      const text = decodeText(new Uint8Array(data, frameStart, size));
-      if (text) {
-        if (id === "TIT2") tags.title = text;
-        if (id === "TALB") tags.album = text;
-        if (id === "TPE1") tags.artist = text;
-        if (id === "TDRC" || id === "TYER") tags.year = text.slice(0, 4);
-      }
-    }
-    offset = frameStart + size;
-  }
-  return tags;
-}
-
 export async function loadTrack(file: File): Promise<LoadedTrack> {
-  const raw = await file.arrayBuffer();
-  const tags = readId3(raw);
+  const raw = new Uint8Array(await file.arrayBuffer());
+  const tags = readTags(raw);
+  const tagBytes = preservedTag(raw);
   const ctx = new AudioContext();
   try {
-    const buffer = await ctx.decodeAudioData(raw.slice(0));
+    const buffer = await ctx.decodeAudioData(
+      raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength),
+    );
     return {
       fileName: file.name,
       bytes: file.size,
@@ -200,6 +133,7 @@ export async function loadTrack(file: File): Promise<LoadedTrack> {
       sampleRate: buffer.sampleRate,
       channels: buffer.numberOfChannels,
       tags,
+      tagBytes,
       buffer,
     };
   } finally {
