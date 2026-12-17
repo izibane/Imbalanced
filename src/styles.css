@@ -1,18 +1,39 @@
 @import "tailwindcss";
+@source ".";
+@import "@fontsource/figtree/500.css";
+@import "@fontsource/figtree/600.css";
+@import "@fontsource/figtree/700.css";
 
 @theme {
-  --font-sans: "Figtree", system-ui, sans-serif;
-  --color-bg: #23232a;
-  --color-surface: #31313a;
-  --color-ink: #847ec3;
-  --color-muted: #746b62;
-  --color-line: #e4dcd1;
-  --color-accent: #847ec3;
-  --color-accent-ink: #fff8f4;
-  --color-good: #2f6b4f;
-  --color-warn: #8a5a12;
-  --radius-card: 1.75rem;
-  --radius-control: 1rem;
+  --font-sans: "Figtree", "Segoe UI", "Noto Sans", "Liberation Sans", sans-serif;
+  --color-bg: #141218;
+  --color-surface: #1e1b26;
+  --color-ink: #f3eef8;
+  --color-muted: #b7adc6;
+  --color-line: #3a3448;
+  --color-accent: #6f4db8;
+  --color-accent-ink: #fbf8ff;
+  --color-accent-soft: #cbbcf0;
+  --color-good: #9ed4b8;
+  --color-warn: #e4c07a;
+  --color-overlay: rgb(8 6 12 / 0.62);
+  --radius-card: 1rem;
+  --radius-control: 0.625rem;
+}
+
+[data-mode="light"] {
+  --color-bg: #f6f3fb;
+  --color-surface: #fffbff;
+  --color-ink: #221c2e;
+  --color-muted: #655c78;
+  --color-line: #e3dced;
+  --color-accent: #5b3d9e;
+  --color-accent-ink: #fbf8ff;
+  --color-accent-soft: #5b3d9e;
+  --color-good: #1d7a4a;
+  --color-warn: #8a4b12;
+  --color-overlay: rgb(36 28 52 / 0.4);
+  color-scheme: light;
 }
 
 @layer base {
@@ -26,9 +47,33 @@
     background: var(--color-bg);
     color: var(--color-ink);
     font-family: var(--font-sans);
+    color-scheme: dark;
   }
 
-  input[type="range"] {
+  [data-mode="light"] body {
+    color-scheme: light;
+  }
+
+  input[type="range"],
+  input[type="checkbox"] {
     accent-color: var(--color-accent);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: color-mix(in oklab, var(--color-accent) 35%, transparent);
+    color: var(--color-ink);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
   }
 }

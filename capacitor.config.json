@@ -1,0 +1,8 @@
+{
+  "appId": "app.imbalanced.compressor",
+  "appName": "Imbalanced",
+  "webDir": "dist-shell",
+  "android": {
+    "allowMixedContent": false
+  }
+}

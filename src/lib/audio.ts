@@ -1,4 +1,4 @@
-import { Mp3Encoder } from "@breezystack/lamejs";
+import { audioBlob, encodeMp3 } from "@/lib/mp3-encode";
 
 export type Tags = {
   title?: string;
@@ -126,7 +126,10 @@ function decodeText(bytes: Uint8Array): string {
   try {
     if (utf16) {
       const le = bytes[0] === 0x01;
-      return new TextDecoder(le ? "utf-16le" : "utf-16be").decode(payload).replace(/\0/g, "").trim();
+      return new TextDecoder(le ? "utf-16le" : "utf-16be")
+        .decode(payload)
+        .replace(/\0/g, "")
+        .trim();
     }
     if (utf8) return new TextDecoder("utf-8").decode(payload).replace(/\0/g, "").trim();
   } catch {
@@ -223,26 +226,20 @@ function toInt16(channel: Float32Array): Int16Array {
   return out;
 }
 
-export async function renderExport(track: LoadedTrack, quality: Quality): Promise<Blob> {
+export async function renderPcm(
+  track: LoadedTrack,
+  quality: Quality,
+): Promise<{ left: Int16Array; right: Int16Array }> {
   const mixed = await mixdown(track.buffer, quality.channels, quality.sampleRate);
   const left = toInt16(mixed.getChannelData(0));
   const right = quality.channels === 2 ? toInt16(mixed.getChannelData(1)) : left;
-  const encoder = new Mp3Encoder(quality.channels, quality.sampleRate, quality.kbps);
-  const block = 1152;
-  const parts: ArrayBuffer[] = [];
-  for (let i = 0; i < left.length; i += block) {
-    const chunk =
-      quality.channels === 2
-        ? encoder.encodeBuffer(left.subarray(i, i + block), right.subarray(i, i + block))
-        : encoder.encodeBuffer(left.subarray(i, i + block));
-    if (chunk.length > 0) parts.push(Uint8Array.from(chunk).buffer);
-    if (i > 0 && i % (block * 400) === 0) {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    }
-  }
-  const tail = encoder.flush();
-  if (tail.length > 0) parts.push(Uint8Array.from(tail).buffer);
-  return new Blob(parts, { type: "audio/mpeg" });
+  return { left, right };
+}
+
+export async function renderExport(track: LoadedTrack, quality: Quality): Promise<Blob> {
+  const { left, right } = await renderPcm(track, quality);
+  const mp3 = encodeMp3(left, right, quality.channels, quality.sampleRate, quality.kbps);
+  return audioBlob(mp3, "audio/mpeg");
 }
 
 export function outputName(fileName: string): string {
@@ -255,9 +252,8 @@ function writeString(view: DataView, offset: number, text: string) {
 }
 
 /** A chunky uncompressed clip so the sample path can actually shrink. */
-export function makeSampleFile(): File {
+export function makeSampleFile(seconds = 24, name = "late-shift.wav", fundamental = 220): File {
   const rate = 48000;
-  const seconds = 24;
   const frames = rate * seconds;
   const channels = 2;
   const dataSize = frames * channels * 2;
@@ -280,16 +276,46 @@ export function makeSampleFile(): File {
   for (let i = 0; i < frames; i += 1) {
     const t = i / rate;
     const env = Math.min(1, t * 4) * Math.min(1, (seconds - t) * 3);
-    const left = Math.sin(2 * Math.PI * 220 * t) * 0.35 + Math.sin(2 * Math.PI * 330 * t) * 0.18;
-    const right = Math.sin(2 * Math.PI * 277 * t) * 0.32 + Math.sin(2 * Math.PI * 440 * t) * 0.12;
+    const left =
+      Math.sin(2 * Math.PI * fundamental * t) * 0.35 +
+      Math.sin(2 * Math.PI * (fundamental * 1.5) * t) * 0.18;
+    const right =
+      Math.sin(2 * Math.PI * (fundamental * 1.26) * t) * 0.32 +
+      Math.sin(2 * Math.PI * (fundamental * 2) * t) * 0.12;
     view.setInt16(offset, Math.max(-1, Math.min(1, left * env)) * 0x7fff, true);
     view.setInt16(offset + 2, Math.max(-1, Math.min(1, right * env)) * 0x7fff, true);
     offset += 4;
   }
-  return new File([buffer], "late-shift.wav", { type: "audio/wav" });
+  return new File([buffer], name, { type: "audio/wav" });
 }
 
-export function saveBlob(blob: Blob, filename: string): "download" {
+/** Three short tones so a batch can be tried without the listener's own files. */
+export function makeSampleSet(): File[] {
+  return [
+    makeSampleFile(3, "north-room.wav", 220),
+    makeSampleFile(3, "late-shift.wav", 277),
+    makeSampleFile(3, "platform-two.wav", 330),
+  ];
+}
+
+async function blobToBase64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = "";
+  const chunk = 0x2000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+/**
+ * Browser and desktop builds download the file. The Android shell writes it
+ * to Documents and opens the share sheet, because a blob download does not
+ * reach the system download manager from this WebView.
+ */
+export async function saveBlob(blob: Blob, filename: string): Promise<"download" | "saved"> {
+  const native = await saveOnDevice(blob, filename);
+  if (native) return "saved";
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
@@ -299,4 +325,26 @@ export function saveBlob(blob: Blob, filename: string): "download" {
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1500);
   return "download";
+}
+
+async function saveOnDevice(blob: Blob, filename: string): Promise<boolean> {
+  const cap = (globalThis as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+  if (!cap?.isNativePlatform?.()) return false;
+  const [{ Directory, Filesystem }, { Share }] = await Promise.all([
+    import("@capacitor/filesystem"),
+    import("@capacitor/share"),
+  ]);
+  const safe = filename.replace(/[\\/]/g, "_") || "imbalanced.mp3";
+  await Filesystem.writeFile({
+    path: safe,
+    data: await blobToBase64(blob),
+    directory: Directory.Documents,
+  });
+  try {
+    const { uri } = await Filesystem.getUri({ path: safe, directory: Directory.Documents });
+    await Share.share({ title: safe, url: uri, dialogTitle: "Save exported audio" });
+  } catch {
+    // Dismissing the sheet still leaves the file in Documents.
+  }
+  return true;
 }

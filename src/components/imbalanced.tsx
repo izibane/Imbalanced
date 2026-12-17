@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { AudioLines, Check, FileAudio, Folder, Minus, RotateCcw, Square, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AudioLines, Check, FileAudio, FolderOpen, RotateCcw, Settings } from "lucide-react";
 import {
   QUALITIES,
   estimateBytes,
@@ -7,16 +7,33 @@ import {
   formatDuration,
   isCompatibleFile,
   loadTrack,
+  makeSampleSet,
   outputName,
-  renderExport,
+  renderPcm,
   saveBlob,
   type QualityId,
   type Tags,
 } from "@/lib/audio";
+import { audioBlob, encodeMp3 } from "@/lib/mp3-encode";
+import type { EncodePool } from "@/lib/encode-pool";
+import { mapPool } from "@/lib/pool";
+import {
+  THEME_LABEL,
+  applySettings,
+  clampThreads,
+  coreCount,
+  SETTINGS_KEY,
+  defaultSettings,
+  loadSettings,
+  type ColorMode,
+  type Settings as AppSettings,
+} from "@/lib/settings";
 import { zipStored } from "@/lib/zip";
 
 type Phase = "pick" | "reading" | "bad" | "review" | "working" | "done";
+type RowStatus = "ready" | "queued" | "working" | "done" | "error";
 type BatchItem = {
+  id: string;
   file: File;
   fileName: string;
   bytes: number;
@@ -24,27 +41,17 @@ type BatchItem = {
   sampleRate: number;
   channels: number;
   tags: Tags;
+  status: RowStatus;
 };
-type Shell = "linux" | "windows";
-type WindowMode = "open" | "max" | "min" | "closed";
+type Live = { done: number; active: number; peak: number };
 
-const PLACES: Record<Shell, { id: string; label: string; path: string }[]> = {
-  linux: [
-    { id: "music", label: "Music", path: "/home/user/Music" },
-    { id: "downloads", label: "Downloads", path: "/home/user/Downloads" },
-    { id: "documents", label: "Documents", path: "/home/user/Documents" },
-  ],
-  windows: [
-    { id: "music", label: "Music", path: "C:\\Users\\user\\Music" },
-    { id: "downloads", label: "Downloads", path: "C:\\Users\\user\\Downloads" },
-    { id: "documents", label: "Documents", path: "C:\\Users\\user\\Documents" },
-  ],
+const STATUS_LABEL: Record<RowStatus, string> = {
+  ready: "Ready",
+  queued: "Queued",
+  working: "Compressing",
+  done: "Done",
+  error: "Failed",
 };
-
-function detectShell(): Shell {
-  if (typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent)) return "windows";
-  return "linux";
-}
 
 export function Imbalanced() {
   const [phase, setPhase] = useState<Phase>("pick");
@@ -57,39 +64,64 @@ export function Imbalanced() {
   const [place, setPlace] = useState("");
   const [savedAs, setSavedAs] = useState("");
   const [savedBytes, setSavedBytes] = useState(0);
-  const [shell] = useState<Shell>(detectShell);
-  const [windowMode, setWindowMode] = useState<WindowMode>("open");
-  const [folderId, setFolderId] = useState("music");
-  const [askSave, setAskSave] = useState(false);
+  const [savedHow, setSavedHow] = useState<"download" | "saved">("download");
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settings, setSettings] = useState<AppSettings>(() => defaultSettings(4));
+  const [cores, setCores] = useState(4);
+  const [hydrated, setHydrated] = useState(false);
+  const [live, setLive] = useState<Live>({ done: 0, active: 0, peak: 0 });
+  const fileRef = useRef<HTMLInputElement>(null);
+  const folderRef = useRef<HTMLInputElement>(null);
+  const cancelRef = useRef(false);
+  const poolRef = useRef<EncodePool | null>(null);
 
   const quality = QUALITIES.find((item) => item.id === qualityId) ?? QUALITIES[1];
-  const folders = PLACES[shell];
-  const folder = folders.find((item) => item.id === folderId) ?? folders[0];
+
+  useEffect(() => {
+    const count = coreCount();
+    setCores(count);
+    setSettings(loadSettings(count));
+    setHydrated(true);
+  }, []);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    applySettings(settings);
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  }, [settings, hydrated]);
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") setSettingsOpen(false);
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [settingsOpen]);
 
   const estimate = useMemo(
     () => tracks.reduce((sum, item) => sum + estimateBytes(item.duration, quality), 0),
     [tracks, quality],
   );
   const sourceBytes = useMemo(() => tracks.reduce((sum, item) => sum + item.bytes, 0), [tracks]);
-
-  const savedRatio = sourceBytes && estimate > 0 ? Math.round((1 - estimate / sourceBytes) * 100) : 0;
-
-  function joinPath(dir: string, name: string) {
-    const file = fileLabel(name, asZip);
-    return shell === "windows" ? `${dir}\\${file}` : `${dir}/${file}`;
-  }
+  const savedRatio =
+    sourceBytes && estimate > 0 ? Math.round((1 - estimate / sourceBytes) * 100) : 0;
+  const threads = clampThreads(settings.threads, cores);
 
   function fileLabel(name: string, zip: boolean) {
+    const trimmed = name.trim();
     if (tracks.length > 1 && zip) {
-      const base = name.replace(/\.[^.]+$/, "") || "imbalanced";
-      return name.endsWith(".zip") ? name : `${base}.zip`;
+      if (trimmed.toLowerCase().endsWith(".zip")) return trimmed;
+      const base = (trimmed || "imbalanced").replace(/\.[^.]+$/, "") || "imbalanced";
+      return `${base}.zip`;
     }
-    return name.endsWith(".mp3") ? name : `${name}.mp3`;
+    if (trimmed.toLowerCase().endsWith(".mp3")) return trimmed;
+    if (trimmed) return `${trimmed.replace(/\.[^.]+$/, "") || "audio"}.mp3`;
+    return outputName(tracks[0]?.fileName ?? "audio");
   }
 
   async function ingest(files: File[]) {
     setError("");
-    setAskSave(false);
     const chosen = files.filter((file) => file.size > 0);
     if (chosen.length === 0) return;
     const compatible = chosen.filter(isCompatibleFile);
@@ -109,6 +141,7 @@ export function Imbalanced() {
         const track = await loadTrack(file);
         if (!Number.isFinite(track.duration) || track.duration <= 0) throw new Error("duration");
         loaded.push({
+          id: `${file.name}:${file.size}:${file.lastModified}:${i}`,
           file,
           fileName: track.fileName,
           bytes: track.bytes,
@@ -116,6 +149,7 @@ export function Imbalanced() {
           sampleRate: track.sampleRate,
           channels: track.channels,
           tags: track.tags,
+          status: "ready",
         });
       } catch {
         skipped.push(file.name);
@@ -133,6 +167,7 @@ export function Imbalanced() {
     setAsZip(loaded.length > 1);
     setQualityId("most");
     setProgress("");
+    setLive({ done: 0, active: 0, peak: 0 });
     setError(
       skipped.length > 0
         ? `Skipped ${skipped.length} file${skipped.length === 1 ? "" : "s"} that could not be read. [2]`
@@ -142,416 +177,546 @@ export function Imbalanced() {
   }
 
   function reset() {
+    cancelRef.current = true;
+    poolRef.current?.terminate();
     setPhase("pick");
     setTracks([]);
     setError("");
     setPlace("");
     setSavedAs("");
     setSavedBytes(0);
-    setAskSave(false);
     setProgress("");
+    setLive({ done: 0, active: 0, peak: 0 });
+  }
+
+  function mark(index: number, status: RowStatus) {
+    setTracks((rows) => rows.map((row, i) => (i === index ? { ...row, status } : row)));
+  }
+
+  function bump(deltaActive: number, deltaDone: number) {
+    setLive((current) => {
+      const active = Math.max(0, current.active + deltaActive);
+      return {
+        active,
+        done: current.done + deltaDone,
+        peak: Math.max(current.peak, active),
+      };
+    });
+  }
+
+  function cancel() {
+    cancelRef.current = true;
+    poolRef.current?.terminate();
   }
 
   async function confirm() {
-    if (tracks.length === 0) return;
+    if (tracks.length === 0 || phase === "working") return;
     const zip = tracks.length > 1 && asZip;
-    const label = fileLabel(place.trim() || (zip ? "imbalanced.zip" : outputName(tracks[0].fileName)), zip);
-    const full = joinPath(folder.path, label);
-    setAskSave(false);
+    const label = fileLabel(place, zip);
+    cancelRef.current = false;
+    setError("");
+    setLive({ done: 0, active: 0, peak: 0 });
+    setTracks((rows) => rows.map((row) => ({ ...row, status: "queued" })));
+    setProgress("");
     setPhase("working");
+    let pool: EncodePool | null = null;
+    let workers = true;
     try {
-      const encoded: { name: string; data: Uint8Array }[] = [];
-      for (let i = 0; i < tracks.length; i += 1) {
-        setProgress(`Encoding ${i + 1} of ${tracks.length}`);
-        const loaded = await loadTrack(tracks[i].file);
-        const blob = await renderExport(loaded, quality);
-        encoded.push({ name: outputName(tracks[i].fileName), data: new Uint8Array(await blob.arrayBuffer()) });
-      }
+      const { createEncodePool } = await import("@/lib/encode-pool");
+      pool = createEncodePool(threads);
+      poolRef.current = pool;
+      const encoded = await mapPool(tracks, threads, async (track, index) => {
+        if (cancelRef.current) throw new Error("cancelled");
+        mark(index, "working");
+        bump(1, 0);
+        try {
+          const loaded = await loadTrack(track.file);
+          const pcm = await renderPcm(loaded, quality);
+          let mp3: Uint8Array;
+          if (workers && pool) {
+            try {
+              mp3 = await pool.encode(
+                pcm.left,
+                pcm.right,
+                quality.channels,
+                quality.sampleRate,
+                quality.kbps,
+              );
+            } catch (error) {
+              if (cancelRef.current) throw error;
+              workers = false;
+              mp3 = encodeMp3(
+                pcm.left,
+                pcm.right,
+                quality.channels,
+                quality.sampleRate,
+                quality.kbps,
+              );
+            }
+          } else {
+            mp3 = encodeMp3(
+              pcm.left,
+              pcm.right,
+              quality.channels,
+              quality.sampleRate,
+              quality.kbps,
+            );
+          }
+          mark(index, "done");
+          return { name: outputName(track.fileName), data: mp3 };
+        } catch (error) {
+          mark(index, "error");
+          throw error;
+        } finally {
+          bump(-1, 1);
+        }
+      });
+      if (cancelRef.current) throw new Error("cancelled");
       if (zip) {
         const archive = zipStored(encoded);
-        saveBlob(archive, label);
+        const how = await saveBlob(archive, label);
+        setSavedHow(how);
         setSavedBytes(archive.size);
       } else {
         let total = 0;
+        let how: "download" | "saved" = "download";
         for (const part of encoded) {
           total += part.data.byteLength;
-          saveBlob(new Blob([part.data.slice()], { type: "audio/mpeg" }), part.name);
+          how = await saveBlob(audioBlob(part.data, "audio/mpeg"), part.name);
         }
+        setSavedHow(how);
         setSavedBytes(total);
       }
-      setSavedAs(full);
+      setSavedAs(label);
       setProgress("");
       setPhase("done");
-    } catch {
+    } catch (error) {
+      const cancelled =
+        cancelRef.current || (error instanceof Error && error.message === "cancelled");
       setProgress("");
+      if (cancelled) {
+        setTracks((rows) => rows.map((row) => ({ ...row, status: "ready" })));
+        setPhase("review");
+        return;
+      }
       setPhase("review");
-      setError("Could not write the file. Pick the folder again, or try another name. [3]");
+      setError("Could not write the file. Try again, or pick another name. [3]");
+    } finally {
+      pool?.terminate();
+      poolRef.current = null;
     }
   }
 
-  const maximized = windowMode === "max";
-
   return (
-    <main className="min-h-screen bg-bg text-ink">
-      <div
-        className={
-          "mx-auto flex min-h-screen w-full flex-col " +
-          (maximized ? "max-w-none p-0" : "max-w-3xl px-3 py-6 sm:px-6 sm:py-10")
-        }
-      >
-        <p className="mb-3 px-1 text-sm text-muted">
-          {shell === "linux" ? "Linux" : "Windows"}
-        </p>
-
-        {windowMode === "closed" ? (
+    <main
+      className="min-h-screen bg-bg text-ink"
+      data-phase={phase}
+      data-peak={live.peak}
+      data-threads={threads}
+    >
+      <div className="mx-auto flex min-h-screen w-full max-w-2xl flex-col px-4 py-6 sm:px-6 sm:py-10">
+        <header className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <p className="flex items-center gap-2 text-sm font-semibold text-accent-soft">
+              <AudioLines className="size-4" />
+              On this device
+            </p>
+            <h1 className="mt-2 text-3xl font-semibold tracking-tight">Imbalanced</h1>
+            <p className="mt-2 max-w-prose text-sm leading-relaxed text-muted">
+              Compress WAV, MP3, FLAC, Ogg, and M4A to MP3. Several songs encode at the same time.
+              Nothing is uploaded.
+            </p>
+          </div>
           <button
             type="button"
-            onClick={() => setWindowMode("open")}
-            className="mt-8 flex w-28 flex-col items-center gap-2 self-start rounded-card p-3 text-sm font-semibold"
+            aria-label="Settings"
+            onClick={() => setSettingsOpen(true)}
+            className="grid size-11 shrink-0 place-items-center rounded-control bg-surface text-ink ring-1 ring-line"
           >
-            <span className="grid size-14 place-items-center rounded-card bg-ink text-accent-ink">
-              <AudioLines className="size-7" />
-            </span>
-            Imbalanced
+            <Settings className="size-5 text-accent-soft" />
           </button>
-        ) : null}
+        </header>
 
-        {windowMode === "min" ? (
-          <button
-            type="button"
-            onClick={() => setWindowMode("open")}
-            className="flex h-12 items-center gap-3 self-start rounded-full bg-surface px-4 text-sm font-semibold shadow-sm ring-1 ring-line"
-          >
-            <AudioLines className="size-4 text-accent" />
-            Imbalanced
-          </button>
-        ) : null}
-
-        {windowMode === "open" || windowMode === "max" ? (
-          <section
-            className={
-              "relative flex min-h-0 flex-1 flex-col overflow-hidden bg-surface shadow-sm ring-1 ring-line " +
-              (maximized ? "min-h-screen rounded-none" : "rounded-card")
-            }
-          >
-            <header className="flex h-12 shrink-0 items-center gap-3 border-b border-line px-3">
-              <AudioLines className="size-4 text-accent" />
-              <p className="min-w-0 flex-1 truncate text-sm font-semibold">Imbalanced</p>
-              <div className="flex items-center">
+        <div className="mt-8 flex flex-1 flex-col">
+          {phase === "pick" || phase === "bad" || phase === "reading" ? (
+            <section className="rounded-card bg-surface p-4 ring-1 ring-line sm:p-6">
+              <label
+                onDragOver={(event) => {
+                  event.preventDefault();
+                  setDragOver(true);
+                }}
+                onDragLeave={() => setDragOver(false)}
+                onDrop={(event) => {
+                  event.preventDefault();
+                  setDragOver(false);
+                  const dropped = event.dataTransfer.files;
+                  if (dropped.length) void ingest([...dropped]);
+                }}
+                className={
+                  "flex min-h-56 cursor-pointer flex-col items-center justify-center rounded-control border-2 border-dashed px-6 py-10 text-center transition-colors " +
+                  (dragOver ? "border-accent bg-bg" : "border-line bg-bg")
+                }
+              >
+                <FileAudio className="mb-4 size-8 text-accent-soft" />
+                <span className="text-lg font-semibold">Drop audio files</span>
+                <span className="mt-2 max-w-xs text-sm leading-relaxed text-muted">
+                  One track, several tracks, or a folder. They are read locally.
+                </span>
+                <input
+                  ref={fileRef}
+                  type="file"
+                  multiple
+                  accept="audio/*,.wav,.mp3,.flac,.ogg,.oga,.opus,.m4a,.aac,.aiff,.aif,.webm,.caf"
+                  className="sr-only"
+                  onChange={(event) => {
+                    const picked = event.target.files;
+                    if (picked?.length) void ingest([...picked]);
+                    event.target.value = "";
+                  }}
+                />
+              </label>
+              <div className="mt-4 flex flex-col gap-2 sm:flex-row">
                 <button
                   type="button"
-                  aria-label="Minimize"
-                  onClick={() => setWindowMode("min")}
-                  className="grid size-9 place-items-center rounded-control text-muted hover:bg-bg"
+                  onClick={() => fileRef.current?.click()}
+                  className="h-11 flex-1 rounded-control bg-accent text-sm font-semibold text-accent-ink"
                 >
-                  <Minus className="size-4" />
+                  Choose files
                 </button>
                 <button
                   type="button"
-                  aria-label={maximized ? "Restore" : "Maximize"}
-                  onClick={() => setWindowMode(maximized ? "open" : "max")}
-                  className="grid size-9 place-items-center rounded-control text-muted hover:bg-bg"
+                  onClick={() => folderRef.current?.click()}
+                  className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-control bg-bg text-sm font-semibold ring-1 ring-line"
                 >
-                  <Square className="size-3.5" />
+                  <FolderOpen className="size-4" />
+                  Choose folder
                 </button>
-                <button
-                  type="button"
-                  aria-label="Close"
-                  onClick={() => setWindowMode("closed")}
-                  className={
-                    "grid size-9 place-items-center rounded-control " +
-                    (shell === "windows" ? "hover:bg-accent hover:text-accent-ink" : "text-accent")
-                  }
-                >
-                  <X className="size-4" />
-                </button>
+                <input
+                  ref={folderRef}
+                  type="file"
+                  multiple
+                  className="sr-only"
+                  onChange={(event) => {
+                    const picked = event.target.files;
+                    if (picked?.length) void ingest([...picked]);
+                    event.target.value = "";
+                  }}
+                  {...{ webkitdirectory: "", directory: "" }}
+                />
               </div>
-            </header>
+              <button
+                type="button"
+                onClick={() => void ingest(makeSampleSet())}
+                className="mt-3 h-11 w-full rounded-control text-sm font-semibold text-muted"
+              >
+                Load 3 sample tracks
+              </button>
+              {phase === "reading" ? (
+                <p className="mt-4 text-center text-sm text-muted" aria-live="polite">
+                  {progress || "Reading audio and tags…"}
+                </p>
+              ) : null}
+              {phase === "bad" ? (
+                <p className="mt-4 rounded-control bg-bg px-4 py-3 text-sm text-warn" role="alert">
+                  {error}
+                </p>
+              ) : null}
+            </section>
+          ) : null}
 
-            <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-6 sm:py-6">
-              <div className="mx-auto flex w-full max-w-xl flex-col">
-                {phase === "pick" || phase === "bad" || phase === "reading" ? (
-                  <div>
-                    <label
-                      onDragOver={(event) => {
-                        event.preventDefault();
-                        setDragOver(true);
-                      }}
-                      onDragLeave={() => setDragOver(false)}
-                      onDrop={(event) => {
-                        event.preventDefault();
-                        setDragOver(false);
-                        const file = event.dataTransfer.files;
-                        if (file.length) void ingest([...file]);
-                      }}
-                      className={
-                        "flex min-h-56 cursor-pointer flex-col items-center justify-center rounded-card border-2 border-dashed px-6 py-10 text-center transition-colors " +
-                        (dragOver ? "border-accent bg-bg" : "border-line bg-bg")
-                      }
-                    >
-                      <FileAudio className="mb-4 size-8 text-accent" strokeWidth={2} />
-                      <span className="text-lg font-semibold">Drop audio files</span>
-                      <span className="mt-2 max-w-xs text-sm leading-relaxed text-muted">
-                        One track or a whole folder of WAV, MP3, FLAC, Ogg, and M4A. They compress together.
-                      </span>
-                      <input
-                        type="file"
-                        multiple
-                        accept="audio/*,.wav,.mp3,.flac,.ogg,.opus,.m4a,.aac,.aiff"
-                        className="sr-only"
-                        onChange={(event) => {
-                          const picked = event.target.files;
-                          if (picked?.length) void ingest([...picked]);
-                          event.target.value = "";
-                        }}
-                      />
-                    </label>
-                    {phase === "reading" ? (
-                      <p className="mt-4 text-center text-sm text-muted">{progress || "Reading audio and tags…"}</p>
-                    ) : null}
-                    {phase === "bad" ? (
-                      <p className="mt-4 rounded-control bg-bg px-4 py-3 text-sm text-warn" role="alert">
-                        {error}
-                      </p>
-                    ) : null}
-                  </div>
-                ) : null}
-
-                {tracks.length > 0 && (phase === "review" || phase === "working") ? (
-                  <div className="flex flex-col gap-4">
-                    <article className="rounded-card bg-bg p-5 ring-1 ring-line">
-                      <p className="text-xs font-semibold uppercase tracking-wider text-muted">
-                        {tracks.length === 1 ? "Loaded" : `${tracks.length} files`}
-                      </p>
-                      <h2 className="mt-2 truncate text-2xl font-semibold">
-                        {tracks.length === 1 ? tracks[0].tags.title || tracks[0].fileName : `${formatBytes(sourceBytes)} total`}
-                      </h2>
-                      {tracks.length === 1 ? (
-                        <dl className="mt-4 grid grid-cols-2 gap-3 text-sm">
-                          <div>
-                            <dt className="text-muted">File</dt>
-                            <dd className="truncate font-medium">{tracks[0].fileName}</dd>
-                          </div>
-                          <div>
-                            <dt className="text-muted">Length</dt>
-                            <dd className="font-medium">{formatDuration(tracks[0].duration)}</dd>
-                          </div>
-                          <div>
-                            <dt className="text-muted">Now</dt>
-                            <dd className="font-medium">{formatBytes(tracks[0].bytes)}</dd>
-                          </div>
-                          <div>
-                            <dt className="text-muted">Rate</dt>
-                            <dd className="font-medium">
-                              {(tracks[0].sampleRate / 1000).toFixed(1)} kHz · {tracks[0].channels === 1 ? "mono" : "stereo"}
-                            </dd>
-                          </div>
-                          {tracks[0].tags.artist ? (
-                            <div>
-                              <dt className="text-muted">Artist</dt>
-                              <dd className="truncate font-medium">{tracks[0].tags.artist}</dd>
-                            </div>
-                          ) : null}
-                          {tracks[0].tags.album ? (
-                            <div>
-                              <dt className="text-muted">Album</dt>
-                              <dd className="truncate font-medium">{tracks[0].tags.album}</dd>
-                            </div>
-                          ) : null}
-                          {tracks[0].tags.year ? (
-                            <div>
-                              <dt className="text-muted">Year</dt>
-                              <dd className="font-medium">{tracks[0].tags.year}</dd>
-                            </div>
-                          ) : null}
-                        </dl>
-                      ) : (
-                        <ul className="mt-4 max-h-48 overflow-y-auto text-sm">
-                          {tracks.map((item) => (
-                            <li key={item.fileName + item.bytes} className="flex justify-between gap-3 border-b border-line py-2">
-                              <span className="truncate font-medium">{item.tags.title || item.fileName}</span>
-                              <span className="shrink-0 text-muted">
-                                {formatDuration(item.duration)} · {formatBytes(item.bytes)}
-                              </span>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </article>
-
-                    <article className="rounded-card bg-bg p-5 ring-1 ring-line">
-                      <div className="flex items-baseline justify-between gap-3">
-                        <h3 className="text-lg font-semibold">How much to compress</h3>
-                        <p className="text-sm font-semibold text-good">
-                          {savedRatio > 2 ? `about ${savedRatio}% smaller` : "already compact"}
-                        </p>
-                      </div>
-                      <p className="mt-1 text-sm text-muted">
-                        About {formatBytes(estimate)} · {quality.kbps} kbps stereo MP3.
-                        {savedRatio > 2
-                          ? " Already compressed files only shrink when this is below their bitrate."
-                          : " This preset isn't smaller than the file you loaded."}
-                      </p>
-                      <div className="mt-4 grid gap-2">
-                        {QUALITIES.map((item) => {
-                          const active = item.id === quality.id;
-                          return (
-                            <button
-                              key={item.id}
-                              type="button"
-                              aria-pressed={active}
-                              onClick={() => setQualityId(item.id)}
-                              className={
-                                "rounded-control px-4 py-3 text-left ring-1 transition-colors " +
-                                (active ? "bg-ink text-accent-ink ring-ink" : "bg-surface text-ink ring-line")
-                              }
-                            >
-                              <span className="block text-sm font-semibold">{item.label}</span>
-                              <span className={"mt-0.5 block text-sm " + (active ? "opacity-80" : "text-muted")}>
-                                {item.hint}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </article>
-
-                    <div className="flex flex-col gap-2 sm:flex-row">
-                      <button
-                        type="button"
-                        onClick={reset}
-                        disabled={phase === "working"}
-                        className="h-12 flex-1 rounded-control bg-surface text-sm font-semibold ring-1 ring-line disabled:opacity-50"
-                      >
-                        Start over
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setAskSave(true)}
-                        disabled={phase === "working"}
-                        className="h-12 flex-1 rounded-control bg-accent text-sm font-semibold text-accent-ink disabled:opacity-60"
-                      >
-                        {phase === "working" ? progress || "Processing…" : "Choose where to save"}
-                      </button>
+          {tracks.length > 0 && (phase === "review" || phase === "working") ? (
+            <div className="flex flex-col gap-4">
+              <article className="rounded-card bg-surface p-5 ring-1 ring-line">
+                <p className="text-xs font-semibold uppercase tracking-wider text-muted">
+                  {tracks.length === 1 ? "Loaded" : `${tracks.length} files`}
+                </p>
+                <h2 className="mt-2 truncate text-2xl font-semibold">
+                  {tracks.length === 1
+                    ? tracks[0].tags.title || tracks[0].fileName
+                    : `${formatBytes(sourceBytes)} total`}
+                </h2>
+                {tracks.length === 1 ? (
+                  <dl className="mt-4 grid grid-cols-2 gap-3 text-sm">
+                    <div className="min-w-0">
+                      <dt className="text-muted">File</dt>
+                      <dd className="truncate font-medium">{tracks[0].fileName}</dd>
                     </div>
-                    {error ? (
-                      <p className="text-sm text-warn" role="alert">
-                        {error}
-                      </p>
+                    <div>
+                      <dt className="text-muted">Length</dt>
+                      <dd className="font-medium">{formatDuration(tracks[0].duration)}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-muted">Now</dt>
+                      <dd className="font-medium">{formatBytes(tracks[0].bytes)}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-muted">Rate</dt>
+                      <dd className="font-medium">
+                        {(tracks[0].sampleRate / 1000).toFixed(1)} kHz ·{" "}
+                        {tracks[0].channels === 1 ? "mono" : "stereo"}
+                      </dd>
+                    </div>
+                    {tracks[0].tags.artist ? (
+                      <div className="min-w-0">
+                        <dt className="text-muted">Artist</dt>
+                        <dd className="truncate font-medium">{tracks[0].tags.artist}</dd>
+                      </div>
                     ) : null}
-                  </div>
-                ) : null}
+                    {tracks[0].tags.album ? (
+                      <div className="min-w-0">
+                        <dt className="text-muted">Album</dt>
+                        <dd className="truncate font-medium">{tracks[0].tags.album}</dd>
+                      </div>
+                    ) : null}
+                    {tracks[0].tags.year ? (
+                      <div>
+                        <dt className="text-muted">Year</dt>
+                        <dd className="font-medium">{tracks[0].tags.year}</dd>
+                      </div>
+                    ) : null}
+                  </dl>
+                ) : (
+                  <ul className="mt-4 max-h-60 overflow-y-auto text-sm">
+                    {tracks.map((item) => (
+                      <li
+                        key={item.id}
+                        className="flex items-center justify-between gap-3 border-b border-line py-2"
+                      >
+                        <span className="min-w-0 truncate font-medium">
+                          {item.tags.title || item.fileName}
+                        </span>
+                        <span className="shrink-0 text-muted">
+                          {phase === "working"
+                            ? STATUS_LABEL[item.status]
+                            : `${formatDuration(item.duration)} · ${formatBytes(item.bytes)}`}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </article>
 
-                {phase === "done" && tracks.length > 0 ? (
-                  <div className="rounded-card bg-bg p-5 ring-1 ring-line">
-                    <span className="grid size-12 place-items-center rounded-full bg-good text-accent-ink">
-                      <Check className="size-7" strokeWidth={2.5} />
-                    </span>
-                    <h2 className="mt-2 text-2xl font-semibold">Exported</h2>
-                    <p className="mt-2 text-sm leading-relaxed text-muted">
-                      {savedAs} · {formatBytes(savedBytes)}
-                      {savedBytes < sourceBytes
-                        ? ` · ${Math.round((1 - savedBytes / sourceBytes) * 100)}% smaller than the original (${formatBytes(sourceBytes)})`
-                        : " · This preset isn't smaller than the files you loaded. Pick a lower quality."}
-                    </p>
-                    <button
-                      type="button"
-                      onClick={reset}
-                      className="mt-4 inline-flex h-12 items-center gap-2 rounded-control bg-ink px-5 text-sm font-semibold text-accent-ink"
-                    >
-                      <RotateCcw className="size-4" />
-                      Compress more files
-                    </button>
-                  </div>
-                ) : null}
-              </div>
-            </div>
-
-            {askSave ? (
-              <div className="absolute inset-0 z-10 flex items-end justify-center bg-ink/40 p-4 sm:items-center">
-                <div
-                  role="dialog"
-                  aria-labelledby="save-title"
-                  className="w-full max-w-md rounded-card bg-surface p-5 shadow-sm ring-1 ring-line"
-                >
-                  <h2 id="save-title" className="text-lg font-semibold">
-                    Save exported audio
-                  </h2>
-                  <p className="mt-1 text-sm text-muted">
-                    {shell === "linux" ? "Home folders on this machine." : "User folders on this PC."}
+              <article className="rounded-card bg-surface p-5 ring-1 ring-line">
+                <div className="flex items-baseline justify-between gap-3">
+                  <h3 className="text-lg font-semibold">Quality</h3>
+                  <p className="text-sm font-semibold text-good">
+                    {savedRatio > 2 ? `about ${savedRatio}% smaller` : "already compact"}
                   </p>
-                  <div className="mt-4 grid gap-2">
-                    {folders.map((item) => {
-                      const active = item.id === folder.id;
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          aria-pressed={active}
-                          onClick={() => setFolderId(item.id)}
+                </div>
+                <p className="mt-1 text-sm leading-relaxed text-muted">
+                  About {formatBytes(estimate)} · {quality.kbps} kbps stereo MP3.
+                  {savedRatio > 2
+                    ? " Already compressed files only shrink when this is below their bitrate."
+                    : " This preset is not smaller than the file you loaded."}
+                </p>
+                <div className="mt-4 grid gap-2" role="radiogroup" aria-label="Quality">
+                  {QUALITIES.map((item) => {
+                    const active = item.id === quality.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        disabled={phase === "working"}
+                        onClick={() => setQualityId(item.id)}
+                        className={
+                          "min-h-11 rounded-control px-4 py-3 text-left ring-1 transition-colors disabled:opacity-60 " +
+                          (active
+                            ? "bg-accent text-accent-ink ring-accent"
+                            : "bg-bg text-ink ring-line")
+                        }
+                      >
+                        <span className="block text-sm font-semibold">{item.label}</span>
+                        <span
                           className={
-                            "flex items-center gap-3 rounded-control px-3 py-3 text-left ring-1 " +
-                            (active ? "bg-ink text-accent-ink ring-ink" : "bg-bg ring-line")
+                            "mt-0.5 block text-sm " + (active ? "text-accent-ink" : "text-muted")
                           }
                         >
-                          <Folder className="size-4 shrink-0" />
-                          <span>
-                            <span className="block text-sm font-semibold">{item.label}</span>
-                            <span className={"block text-xs " + (active ? "opacity-80" : "text-muted")}>
-                              {item.path}
-                            </span>
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <label className="mt-4 block text-sm font-semibold" htmlFor="place">
-                    File name
-                    <input
-                      id="place"
-                      value={place}
-                      onChange={(event) => setPlace(event.target.value)}
-                      className="mt-2 h-12 w-full rounded-control bg-bg px-3 text-sm font-medium ring-1 ring-line outline-none"
-                    />
-                  </label>
-                  {tracks.length > 1 ? (
-                    <label className="mt-4 flex items-center gap-3 text-sm font-semibold">
-                      <input
-                        type="checkbox"
-                        checked={asZip}
-                        onChange={(event) => {
-                          const next = event.target.checked;
-                          setAsZip(next);
-                          setPlace(next ? "imbalanced.zip" : outputName(tracks[0].fileName));
-                        }}
-                        className="size-5"
-                      />
-                      Save as one zip
-                    </label>
-                  ) : null}
-                  <p className="mt-2 truncate text-xs text-muted">{joinPath(folder.path, place || "audio.mp3")}</p>
-                  <div className="mt-4 flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setAskSave(false)}
-                      className="h-12 flex-1 rounded-control bg-bg text-sm font-semibold ring-1 ring-line"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void confirm()}
-                      className="h-12 flex-1 rounded-control bg-accent text-sm font-semibold text-accent-ink"
-                    >
-                      Save
-                    </button>
-                  </div>
+                          {item.hint}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
+              </article>
+
+              <article className="rounded-card bg-surface p-5 ring-1 ring-line">
+                <label className="block text-sm font-semibold" htmlFor="place">
+                  File name
+                  <input
+                    id="place"
+                    value={place}
+                    disabled={phase === "working"}
+                    onChange={(event) => setPlace(event.target.value)}
+                    className="mt-2 h-11 w-full rounded-control bg-bg px-3 text-sm font-medium ring-1 ring-line outline-none disabled:opacity-60"
+                  />
+                </label>
+                {tracks.length > 1 ? (
+                  <label className="mt-4 flex min-h-11 items-center gap-3 text-sm font-semibold">
+                    <input
+                      type="checkbox"
+                      checked={asZip}
+                      disabled={phase === "working"}
+                      onChange={(event) => {
+                        const next = event.target.checked;
+                        setAsZip(next);
+                        setPlace(next ? "imbalanced.zip" : outputName(tracks[0].fileName));
+                      }}
+                      className="size-5"
+                    />
+                    Save as one zip
+                  </label>
+                ) : null}
+                <p className="mt-2 text-sm leading-relaxed text-muted">
+                  Using {threads} of {cores} {cores === 1 ? "core" : "cores"}. Each thread
+                  compresses one song at a time.
+                  {tracks.length > 1 && !asZip
+                    ? " A zip is the reliable way to keep every song. Separate downloads are sometimes blocked."
+                    : ""}
+                </p>
+              </article>
+
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <button
+                  type="button"
+                  onClick={phase === "working" ? cancel : reset}
+                  className="h-11 flex-1 rounded-control bg-surface text-sm font-semibold ring-1 ring-line"
+                >
+                  {phase === "working" ? "Cancel" : "Start over"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void confirm()}
+                  disabled={phase === "working"}
+                  className="h-11 flex-1 rounded-control bg-accent text-sm font-semibold text-accent-ink disabled:opacity-60"
+                >
+                  {phase === "working"
+                    ? `Encoding ${live.done} of ${tracks.length}`
+                    : "Compress and save"}
+                </button>
               </div>
-            ) : null}
-          </section>
-        ) : null}
+              {phase === "working" ? (
+                <p className="text-sm text-muted" aria-live="polite">
+                  Encoded {live.done} of {tracks.length}
+                  {live.active > 0 ? ` · ${live.active} at once` : ""}
+                </p>
+              ) : null}
+              {error ? (
+                <p className="text-sm text-warn" role="alert">
+                  {error}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
+          {phase === "done" && tracks.length > 0 ? (
+            <section className="rounded-card bg-surface p-5 ring-1 ring-line">
+              <span className="grid size-12 place-items-center rounded-full bg-good text-bg">
+                <Check className="size-6" strokeWidth={2.5} />
+              </span>
+              <h2 className="mt-3 text-2xl font-semibold">Exported</h2>
+              <p className="mt-2 text-sm leading-relaxed text-muted">
+                {savedHow === "saved" ? "Saved on this device" : "Download started"}: {savedAs} ·{" "}
+                {formatBytes(savedBytes)}
+                {savedBytes < sourceBytes
+                  ? ` · ${Math.round((1 - savedBytes / sourceBytes) * 100)}% smaller than the original (${formatBytes(sourceBytes)})`
+                  : " · This preset is not smaller than the files you loaded. Pick a lower quality."}
+              </p>
+              <button
+                type="button"
+                onClick={reset}
+                className="mt-4 inline-flex h-11 items-center gap-2 rounded-control bg-accent px-5 text-sm font-semibold text-accent-ink"
+              >
+                <RotateCcw className="size-4" />
+                Compress more files
+              </button>
+            </section>
+          ) : null}
+        </div>
       </div>
+
+      {settingsOpen ? (
+        <div
+          className="fixed inset-0 z-20 flex items-end justify-center bg-overlay p-3 sm:items-center"
+          onClick={() => setSettingsOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="settings-title"
+            className="max-h-[85vh] w-full max-w-md overflow-y-auto rounded-card bg-surface p-5 ring-1 ring-line"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <h2 id="settings-title" className="text-lg font-semibold">
+              Settings
+            </h2>
+            <fieldset className="mt-5">
+              <legend className="text-sm font-semibold">Theme</legend>
+              <label className="mt-2 flex min-h-11 items-center gap-3 rounded-control bg-bg px-3 ring-1 ring-accent">
+                <input type="radio" name="theme" checked readOnly />
+                <span>
+                  <span className="block text-sm font-semibold">{THEME_LABEL}</span>
+                  <span className="block text-sm text-muted">
+                    Soft purple. The only theme for now.
+                  </span>
+                </span>
+              </label>
+            </fieldset>
+            <div className="mt-5">
+              <p className="text-sm font-semibold">Appearance</p>
+              <div className="mt-2 grid grid-cols-2 gap-2">
+                {(["dark", "light"] as ColorMode[]).map((mode) => {
+                  const active = settings.mode === mode;
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setSettings((current) => ({ ...current, mode }))}
+                      className={
+                        "h-11 rounded-control text-sm font-semibold capitalize " +
+                        (active ? "bg-accent text-accent-ink" : "bg-bg text-ink ring-1 ring-line")
+                      }
+                    >
+                      {mode}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <label className="mt-5 block text-sm font-semibold" htmlFor="threads">
+              Compression threads
+              <input
+                id="threads"
+                type="range"
+                min={1}
+                max={cores}
+                step={1}
+                value={threads}
+                onChange={(event) =>
+                  setSettings((current) => ({
+                    ...current,
+                    threads: clampThreads(Number(event.target.value), cores),
+                  }))
+                }
+                className="mt-3 w-full"
+              />
+            </label>
+            <p className="mt-1 text-sm leading-relaxed text-muted">
+              {threads} of {cores} {cores === 1 ? "core" : "cores"}. Up to this many songs are
+              compressed at the same time, one worker thread each.
+            </p>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(false)}
+              className="mt-5 h-11 w-full rounded-control bg-accent text-sm font-semibold text-accent-ink"
+            >
+              Done
+            </button>
+          </div>
+        </div>
+      ) : null}
     </main>
   );
 }
