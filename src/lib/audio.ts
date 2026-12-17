@@ -1,3 +1,4 @@
+import { base64Chunks } from "@/lib/base64-chunks";
 import { readMediaInfo } from "@/lib/media-info";
 import { audioBlob, encodeMp3 } from "@/lib/mp3-encode";
 import { preservedTag, readTags, type Tags } from "@/lib/tags";
@@ -271,20 +272,10 @@ export function makeSampleSet(): File[] {
   ];
 }
 
-async function blobToBase64(blob: Blob): Promise<string> {
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  let binary = "";
-  const chunk = 0x2000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(binary);
-}
-
 /**
  * Browser and desktop builds download the file. The Android shell writes it
- * to Documents and opens the share sheet, because a blob download does not
- * reach the system download manager from this WebView.
+ * to Documents in small pieces and opens the share sheet. One base64 string of
+ * the whole zip is what exhausted the WebView heap (about 143 MB, fastSubString).
  */
 export async function saveBlob(blob: Blob, filename: string): Promise<"download" | "saved"> {
   const native = await saveOnDevice(blob, filename);
@@ -308,11 +299,20 @@ async function saveOnDevice(blob: Blob, filename: string): Promise<boolean> {
     import("@capacitor/share"),
   ]);
   const safe = filename.replace(/[\\/]/g, "_") || "imbalanced.mp3";
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const chunks = base64Chunks(bytes, 256 * 1024);
   await Filesystem.writeFile({
     path: safe,
-    data: await blobToBase64(blob),
+    data: chunks[0] ?? "",
     directory: Directory.Documents,
   });
+  for (let i = 1; i < chunks.length; i += 1) {
+    await Filesystem.appendFile({
+      path: safe,
+      data: chunks[i] ?? "",
+      directory: Directory.Documents,
+    });
+  }
   try {
     const { uri } = await Filesystem.getUri({ path: safe, directory: Directory.Documents });
     await Share.share({ title: safe, url: uri, dialogTitle: "Save exported audio" });

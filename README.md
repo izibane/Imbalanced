@@ -77,6 +77,10 @@ This produces a zip in `release/` with `Imbalanced.exe` and the files it needs. 
 
 Both commands need network access the first time, because Electron downloads its runtime.
 
+The desktop download is large because it includes Chromium. The app interface itself is about 1 MB. The package keeps only the English locale packs (`en-US` and `en-GB`) so it is not also shipping every other language. It will not get down to the Android APK size. The APK uses the phone's WebView. The desktop app has to bring its own.
+
+`server/` and `migrations/auth/` are not in that download. They stay in the repository because the preview build and the tests read them: `vite.config.ts` points Nitro at `server/`, and the migration tests require `migrations/auth/0001_auth.sql` to be present and unused. The app does not apply that schema.
+
 ## Publish a release
 
 Releases are not created from pull requests. To publish one yourself, merge to `main`, then in GitHub open **Actions → Release → Run workflow** and choose `main`. The workflow reads `version` from `package.json` and uploads a Linux AppImage, a Windows zip, and a debug-signed Android APK to a GitHub release tagged `v<version>`. Bump `version` before you run it. If that tag already exists, the workflow stops.
@@ -91,7 +95,7 @@ npx cap sync android
 cd android && ./gradlew assembleDebug
 ```
 
-The APK is `android/app/build/outputs/apk/debug/app-debug.apk`. It is debug-signed so it can be installed without a release keystore in the repository. There is no Android emulator in this environment, so the APK was checked as a package (application id `app.imbalanced.compressor`, min SDK 24, target SDK 36) and was not installed on a device. On Android the export is written under Documents and the share sheet opens. A blob download from the WebView does not reach the system download manager.
+The APK is `android/app/build/outputs/apk/debug/app-debug.apk`. It is debug-signed so it can be installed without a release keystore in the repository. There is no Android emulator in this environment, so the APK was checked as a package (application id `app.imbalanced.compressor`, min SDK 24, target SDK 36) and was not installed on a device. On Android the export is written under Documents in 256 KB pieces and the share sheet opens. Writing the whole zip as one base64 string ran the WebView out of memory on a large album. A blob download from the WebView does not reach the system download manager.
 
 On Android, Choose files opens the system document picker with multiple selection, and Choose folder opens the system folder picker. Audio files in subfolders are included. Choose files and Choose folder stay disabled until that read finishes, so the same folder cannot be started twice. The WebView file input cannot select a folder reliably, so the Android app does not use it. The list reads length from MP3, WAV, FLAC, and M4A headers, several songs at once, using the same thread count as compression. Other formats are decoded to learn the length, also several at a time. Desktop and browser builds still use the page's file and folder inputs.
 
