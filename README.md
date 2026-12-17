@@ -1,0 +1,105 @@
+# Imbalanced
+
+Offline audio compressor. It decodes songs on the device and writes MP3s. There is no account, no upload, and no database.
+
+The same interface runs in a browser, as a Linux AppImage, as a Windows executable (shipped in a zip), and as an Android APK when that package is built.
+
+## What it can do
+
+- Open one audio file, several files, or a folder of files.
+- Compress more than one song at the same time. Each worker thread encodes one song. The Settings control is how many of those threads run, from 1 up to the number of cores the device reports (`navigator.hardwareConcurrency`, capped at 32). Songs beyond that wait in a queue.
+- Decode files the platform Web Audio decoder accepts. The picker accepts WAV, MP3, FLAC, Ogg, Opus, M4A, AAC, AIFF, WebM, and CAF. WAV and MP3 are the formats that decode reliably. The others succeed only when that platform's decoder supports them. Android follows the system WebView, which does not support every format Chromium does.
+- Change the export quality. Output is always stereo MP3 at 44.1 kHz. The presets are:
+
+  | Preset                 | Bitrate  |
+  | ---------------------- | -------- |
+  | Best quality           | 256 kbps |
+  | Most quality (default) | 192 kbps |
+  | Smaller size           | 128 kbps |
+  | Smallest size          | 96 kbps  |
+
+  A file that is already an MP3 only gets smaller when the chosen bitrate is below the source bitrate. The app says so before you export.
+
+- Export one MP3 per song, or one `.zip` containing those MP3s. The zip stores the MP3 bytes as they are. It does not deflate them again, so the archive is about the sum of the MP3 sizes plus a small header. Separate downloads are sometimes blocked by the browser; the zip is the reliable batch export.
+- Read ID3 title, artist, album, and year when the source has them, and show them in the list. Those tags are not written into the exported MP3.
+- Remember settings on this device (local storage): the Iris theme (the only theme), dark or light mode, and the thread count.
+
+Sample tracks in the picker are generated tones. They are there so a batch can be tried without your own files.
+
+## What it does not do
+
+- No sign-in, accounts, or cloud library.
+- No Postgres, Neon, or app migrations. `npm run build` does not run a database migrator.
+- It is not a hosted product. Packaging targets are the desktop binaries and the Android APK.
+
+The repository still contains the sandbox preview wiring (`npm run dev` on port 8080, and the Vite build preset the preview server expects). That wiring is how the browser UI is checked here. It is not a deploy.
+
+## Run it from source
+
+Node.js 22.
+
+```sh
+npm ci
+npm run dev
+```
+
+Then open the app in a browser. Encoding uses the Web Audio API and a small MP3 encoder (`@breezystack/lamejs`). Nothing is sent to a server.
+
+Checks:
+
+```sh
+npm test
+npm run lint
+npm run typecheck
+npm run build
+npm run build:shell
+```
+
+`build:shell` writes the static files in `dist-shell/` that the desktop and Android shells load.
+
+## Desktop
+
+Linux AppImage:
+
+```sh
+npm run desktop:linux
+```
+
+The file is `release/Imbalanced-0.1.0.AppImage`. Mark it executable and run it. The AppImage mounts itself with FUSE (`libfuse.so.2`). If that library is not installed, extract it with `./Imbalanced-0.1.0.AppImage --appimage-extract` and run `squashfs-root/Imbalanced`.
+
+Windows:
+
+```sh
+npm run desktop:win
+```
+
+This produces a zip in `release/` with `Imbalanced.exe` and the files it needs. Unzip it and run `Imbalanced.exe`. A single-file NSIS installer is not built here: that target needs Wine, which is not installed. The zip is the Windows build.
+
+Both commands need network access the first time, because Electron downloads its runtime.
+
+## Android
+
+Needs JDK 21, Android SDK platform 36, build-tools 36, and platform-tools. `ANDROID_HOME` must point at the SDK. Capacitor 8 is what this repo uses, because Capacitor 9's CLI requires Node 24.
+
+```sh
+npm run build:shell
+npx cap sync android
+cd android && ./gradlew assembleDebug
+```
+
+The APK is `android/app/build/outputs/apk/debug/app-debug.apk`. It is debug-signed so it can be installed without a release keystore in the repository. There is no Android emulator in this environment, so the APK was checked as a package (application id `app.imbalanced.compressor`, min SDK 24, target SDK 36) and was not installed on a device. On Android the export is written under Documents and the share sheet opens. A blob download from the WebView does not reach the system download manager.
+
+Folder selection (`webkitdirectory`) is a desktop and desktop-browser feature. On Android, use Choose files and pick several songs.
+
+## Contributing
+
+Contributions are welcome. Bug fixes, format notes, and packaging fixes are all useful.
+
+Please keep exported audio stable. Encoding goes through `src/lib/mp3-encode.ts`. The bitrate, sample rate, and channel count of each preset live in `src/lib/audio.ts`. `src/lib/mp3-encode.test.ts` locks a known stereo buffer to a SHA-256 digest. If you change the encoder or a preset on purpose, say so in the pull request and update that digest.
+
+GitHub Actions runs on pull requests and on pushes to `main`:
+
+- **Code quality** — lint, typecheck, and tests.
+- **Program runs** — production build, offline shell build, then the built app is started and must respond.
+
+Do not add accounts, a database, or a hosted deploy path for this app.

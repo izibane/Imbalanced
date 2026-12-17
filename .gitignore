@@ -3,3 +3,14 @@ node_modules/
 .github_repo
 .env
 .env.*
+dist/
+dist-shell/
+release/
+.vercel/
+.capacitor/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/capacitor-cordova-android-plugins/build/
+*.keystore

@@ -1,0 +1,80 @@
+import { app, BrowserWindow, protocol } from "electron";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: "app",
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true,
+    },
+  },
+]);
+
+const TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".json": "application/json",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".mp3": "audio/mpeg",
+};
+
+function distRoot() {
+  return path.join(__dirname, "..", "dist-shell");
+}
+
+function createWindow() {
+  const window = new BrowserWindow({
+    width: 1040,
+    height: 820,
+    minWidth: 360,
+    minHeight: 560,
+    backgroundColor: "#141218",
+    autoHideMenuBar: true,
+    show: false,
+    title: "Imbalanced",
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  window.once("ready-to-show", () => window.show());
+  window.loadURL("app://local/index.html");
+}
+
+app.whenReady().then(() => {
+  const root = path.resolve(distRoot());
+  protocol.handle("app", (request) => {
+    const url = new URL(request.url);
+    let rel = decodeURIComponent(url.pathname);
+    if (rel === "/" || rel === "") rel = "/index.html";
+    const filePath = path.resolve(root, rel.replace(/^[/\\]+/, ""));
+    if (filePath !== root && !filePath.startsWith(root + path.sep)) {
+      return new Response("Forbidden", { status: 403 });
+    }
+    if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+      return new Response("Not found", { status: 404 });
+    }
+    const body = fs.readFileSync(filePath);
+    const type = TYPES[path.extname(filePath).toLowerCase()] || "application/octet-stream";
+    return new Response(body, { headers: { "content-type": type } });
+  });
+  createWindow();
+});
+
+app.on("window-all-closed", () => {
+  app.quit();
+});
