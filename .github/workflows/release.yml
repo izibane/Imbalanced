@@ -42,13 +42,13 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      # Do not install the obsolete "tools" package. Current sdkmanager
+      # fails with: Warning: Failed to find package 'tools'
       - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools platforms;android-36 build-tools;36.0.0
       - run: npm ci
       - run: npm run build:shell
-      - name: Install Android SDK 36
-        run: |
-          sdkmanager --install "platforms;android-36" "build-tools;36.0.0"
-          yes | sdkmanager --licenses >/dev/null || true
       - name: Point Gradle at the SDK
         run: echo "sdk.dir=$ANDROID_HOME" > android/local.properties
       - run: npx cap sync android
@@ -83,9 +83,14 @@ jobs:
             echo "Release $tag already exists. Bump version in package.json first."
             exit 1
           fi
-          find dist-release -type f -print
+          mapfile -t files < <(find dist-release -type f \( -name '*.AppImage' -o -name '*.zip' -o -name '*.apk' \))
+          printf '%s\n' "${files[@]}"
+          if [ "${#files[@]}" -lt 3 ]; then
+            echo "expected an AppImage, a Windows zip, and an APK"
+            find dist-release -type f -print
+            exit 1
+          fi
           gh release create "$tag" \
             --title "Imbalanced ${version}" \
             --notes "Built from ${GITHUB_SHA} by the Release workflow." \
-            dist-release/desktop/* \
-            dist-release/android/*
+            "${files[@]}"
