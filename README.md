@@ -83,7 +83,7 @@ The desktop download is large because it includes Chromium. The app interface it
 
 ## Publish a release
 
-Releases are not created from pull requests. To publish one yourself, merge to `main`, then in GitHub open **Actions → Release → Run workflow** and choose `main`. The workflow reads `version` from `package.json` and uploads a Linux AppImage, a Windows zip, and a debug-signed Android APK to a GitHub release tagged `v<version>`. Bump `version` before you run it. If that tag already exists, the workflow stops.
+Releases are not created from pull requests. To publish one yourself, merge to `main`, then in GitHub open **Actions → Release → Run workflow** and choose `main`. The workflow reads `version` from `package.json` and uploads a Linux AppImage, a Windows zip, and a debug-signed Android APK to a GitHub release tagged `v<version>`. The release notes are the commits since the previous `v*` tag, one per line: commit message, author, and commit id. Merge commits are left out. Bump `version` before you run it. If that tag already exists, the workflow stops.
 
 ## Android
 

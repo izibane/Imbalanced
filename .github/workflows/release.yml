@@ -70,6 +70,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          fetch-tags: true
       - uses: actions/download-artifact@v7
         with:
           path: dist-release
@@ -90,7 +93,9 @@ jobs:
             find dist-release -type f -print
             exit 1
           fi
+          node scripts/release-notes.mjs > "$RUNNER_TEMP/release-notes.md"
+          cat "$RUNNER_TEMP/release-notes.md"
           gh release create "$tag" \
             --title "Imbalanced ${version}" \
-            --notes "Built from ${GITHUB_SHA} by the Release workflow." \
+            --notes-file "$RUNNER_TEMP/release-notes.md" \
             "${files[@]}"
