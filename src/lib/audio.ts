@@ -1,4 +1,5 @@
 import { base64Chunks } from "@/lib/base64-chunks";
+import { ANDROID_SAVE_LOCATION, deviceSavePath } from "@/lib/device-save";
 import { readMediaInfo } from "@/lib/media-info";
 import { audioBlob, encodeMp3 } from "@/lib/mp3-encode";
 import { preservedTag, readTags, type Tags } from "@/lib/tags";
@@ -272,14 +273,21 @@ export function makeSampleSet(): File[] {
   ];
 }
 
+export type SaveResult = {
+  how: "download" | "saved";
+  /** Where Android wrote the file. Empty for a browser download. */
+  location: string;
+};
+
 /**
  * Browser and desktop builds download the file. The Android shell writes it
- * to Documents in small pieces and opens the share sheet. One base64 string of
- * the whole zip is what exhausted the WebView heap (about 143 MB, fastSubString).
+ * under Documents/Imbalanced in small pieces and does not open the share sheet.
+ * One base64 string of the whole zip is what exhausted the WebView heap
+ * (about 143 MB, fastSubString).
  */
-export async function saveBlob(blob: Blob, filename: string): Promise<"download" | "saved"> {
+export async function saveBlob(blob: Blob, filename: string): Promise<SaveResult> {
   const native = await saveOnDevice(blob, filename);
-  if (native) return "saved";
+  if (native) return { how: "saved", location: ANDROID_SAVE_LOCATION };
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
@@ -288,36 +296,28 @@ export async function saveBlob(blob: Blob, filename: string): Promise<"download"
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1500);
-  return "download";
+  return { how: "download", location: "" };
 }
 
 async function saveOnDevice(blob: Blob, filename: string): Promise<boolean> {
   const cap = (globalThis as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
   if (!cap?.isNativePlatform?.()) return false;
-  const [{ Directory, Filesystem }, { Share }] = await Promise.all([
-    import("@capacitor/filesystem"),
-    import("@capacitor/share"),
-  ]);
-  const safe = filename.replace(/[\\/]/g, "_") || "imbalanced.mp3";
+  const { Directory, Filesystem } = await import("@capacitor/filesystem");
+  const path = deviceSavePath(filename);
   const bytes = new Uint8Array(await blob.arrayBuffer());
   const chunks = base64Chunks(bytes, 256 * 1024);
   await Filesystem.writeFile({
-    path: safe,
+    path,
     data: chunks[0] ?? "",
     directory: Directory.Documents,
+    recursive: true,
   });
   for (let i = 1; i < chunks.length; i += 1) {
     await Filesystem.appendFile({
-      path: safe,
+      path,
       data: chunks[i] ?? "",
       directory: Directory.Documents,
     });
-  }
-  try {
-    const { uri } = await Filesystem.getUri({ path: safe, directory: Directory.Documents });
-    await Share.share({ title: safe, url: uri, dialogTitle: "Save exported audio" });
-  } catch {
-    // Dismissing the sheet still leaves the file in Documents.
   }
   return true;
 }

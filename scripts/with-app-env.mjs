@@ -16,6 +16,10 @@
  * `VITE_AUTH_ENABLED` itself (today unconditionally `"true"`), so the deployed
  * flag is the platform's, not this file's.
  *
+ * This app ships with sign-in off. When `.grok/app-env.json` is absent,
+ * `VITE_AUTH_ENABLED` defaults to `"false"` so removing that file does not
+ * turn accounts on. An explicit process env value still wins.
+ *
  * Vite picks the values up because `loadEnv` prefix-matches entries already in
  * `process.env`, which is why the merge has to happen before Vite starts.
  */
@@ -66,6 +70,16 @@ export function mergeAppEnv(appEnv, processEnv) {
 }
 
 /**
+ * Env handed to Vite. Sign-in stays off when neither the file nor the process
+ * sets `VITE_AUTH_ENABLED`.
+ */
+export function applyAppEnv(root, processEnv = process.env) {
+  const env = mergeAppEnv(readAppEnv(root), processEnv);
+  if (typeof env.VITE_AUTH_ENABLED !== "string") env.VITE_AUTH_ENABLED = "false";
+  return env;
+}
+
+/**
  * Translate a child's `exit` `(code, signal)` into this process's exit status.
  *
  * Do not re-raise the signal with `process.kill(process.pid, signal)`: under
@@ -110,7 +124,7 @@ function main(argv) {
     console.error("usage: node scripts/with-app-env.mjs <command> [args…]");
     process.exit(2);
   }
-  const env = mergeAppEnv(readAppEnv(projectRoot()), process.env);
+  const env = applyAppEnv(projectRoot(), process.env);
   const child = spawn(command, args, { stdio: "inherit", env });
   // The dev server is long-running and is stopped by signalling this wrapper.
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {

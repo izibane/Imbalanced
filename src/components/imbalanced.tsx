@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AudioLines, Check, FileAudio, FolderOpen, RotateCcw, Settings } from "lucide-react";
+import { APP_TITLE } from "@/lib/version";
 import {
   QUALITIES,
   estimateBytes,
@@ -13,6 +14,7 @@ import {
   renderPcm,
   saveBlob,
   type QualityId,
+  type SaveResult,
   type Tags,
 } from "@/lib/audio";
 import { audioBlob, encodeMp3 } from "@/lib/mp3-encode";
@@ -68,6 +70,7 @@ export function Imbalanced() {
   const [savedAs, setSavedAs] = useState("");
   const [savedBytes, setSavedBytes] = useState(0);
   const [savedHow, setSavedHow] = useState<"download" | "saved">("download");
+  const [savedWhere, setSavedWhere] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settings, setSettings] = useState<AppSettings>(() => defaultSettings(4));
   const [cores, setCores] = useState(4);
@@ -82,6 +85,10 @@ export function Imbalanced() {
   const poolRef = useRef<EncodePool | null>(null);
 
   const quality = QUALITIES.find((item) => item.id === qualityId) ?? QUALITIES[1];
+
+  useEffect(() => {
+    document.title = APP_TITLE;
+  }, []);
 
   useEffect(() => {
     const count = coreCount();
@@ -278,6 +285,7 @@ export function Imbalanced() {
     setPlace("");
     setSavedAs("");
     setSavedBytes(0);
+    setSavedWhere("");
     setProgress("");
     setLive({ done: 0, active: 0, peak: 0 });
   }
@@ -368,17 +376,19 @@ export function Imbalanced() {
       if (cancelRef.current) throw new Error("cancelled");
       if (zip) {
         const archive = zipStored(encoded);
-        const how = await saveBlob(archive, label);
-        setSavedHow(how);
+        const saved = await saveBlob(archive, label);
+        setSavedHow(saved.how);
+        setSavedWhere(saved.location);
         setSavedBytes(archive.size);
       } else {
         let total = 0;
-        let how: "download" | "saved" = "download";
+        let saved: SaveResult = { how: "download", location: "" };
         for (const part of encoded) {
           total += part.data.byteLength;
-          how = await saveBlob(audioBlob(part.data, "audio/mpeg"), part.name);
+          saved = await saveBlob(audioBlob(part.data, "audio/mpeg"), part.name);
         }
-        setSavedHow(how);
+        setSavedHow(saved.how);
+        setSavedWhere(saved.location);
         setSavedBytes(total);
       }
       setSavedAs(label);
@@ -416,7 +426,7 @@ export function Imbalanced() {
               <AudioLines className="size-4" />
               On this device
             </p>
-            <h1 className="mt-2 text-3xl font-semibold tracking-tight">Imbalanced</h1>
+            <h1 className="mt-2 text-3xl font-semibold tracking-tight">{APP_TITLE}</h1>
             <p className="mt-2 max-w-prose text-sm leading-relaxed text-muted">
               Compress WAV, MP3, FLAC, Ogg, and M4A to MP3. Several songs encode at the same time.
               Nothing is uploaded.
@@ -719,7 +729,7 @@ export function Imbalanced() {
               </span>
               <h2 className="mt-3 text-2xl font-semibold">Exported</h2>
               <p className="mt-2 text-sm leading-relaxed text-muted">
-                {savedHow === "saved" ? "Saved on this device" : "Download started"}: {savedAs} ·{" "}
+                {savedHow === "saved" ? `Saved to ${savedWhere}` : "Download started"}: {savedAs} ·{" "}
                 {formatBytes(savedBytes)}
                 {savedBytes < sourceBytes
                   ? ` · ${Math.round((1 - savedBytes / sourceBytes) * 100)}% smaller than the original (${formatBytes(sourceBytes)})`

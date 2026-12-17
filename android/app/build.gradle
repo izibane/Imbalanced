@@ -1,5 +1,17 @@
 apply plugin: 'com.android.application'
 
+def appVersionName = new groovy.json.JsonSlurper().parse(file("../../package.json")).version.toString()
+def versionMatcher = appVersionName =~ /(\d+)/
+def versionParts = []
+while (versionMatcher.find()) {
+    versionParts.add(versionMatcher.group(1).toInteger())
+}
+while (versionParts.size() < 3) {
+    versionParts.add(0)
+}
+// 0.1.3 -> 1003. Stays in range of a signed 32-bit versionCode through 2147.483.647.
+def appVersionCode = versionParts[0] * 1000000 + versionParts[1] * 1000 + versionParts[2]
+
 android {
     namespace = "app.imbalanced.compressor"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -7,8 +19,8 @@ android {
         applicationId "app.imbalanced.compressor"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode appVersionCode
+        versionName appVersionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
