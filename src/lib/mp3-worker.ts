@@ -1,7 +1,8 @@
-import { encodeMp3 } from "./mp3-encode";
+import { encodeWith } from "./mp3-encode";
 
 type EncodeRequest = {
   id: number;
+  algorithm?: string;
   channels: 1 | 2;
   sampleRate: number;
   kbps: number;
@@ -17,9 +18,16 @@ type WorkerScope = {
 const scope = globalThis as unknown as WorkerScope;
 
 scope.onmessage = (event) => {
-  const { id, channels, sampleRate, kbps, left, right } = event.data;
+  const { id, algorithm, channels, sampleRate, kbps, left, right } = event.data;
   try {
-    const mp3 = encodeMp3(new Int16Array(left), new Int16Array(right), channels, sampleRate, kbps);
+    const mp3 = encodeWith(
+      algorithm ?? "lame",
+      new Int16Array(left),
+      new Int16Array(right),
+      channels,
+      sampleRate,
+      kbps,
+    );
     const copy = mp3.buffer.slice(
       mp3.byteOffset,
       mp3.byteOffset + mp3.byteLength,

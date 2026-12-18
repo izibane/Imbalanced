@@ -60,6 +60,30 @@ test("MP3 duration uses the Xing frame count", () => {
   assert.ok(Math.abs(info.duration - (200 * 1152) / 44100) < 0.0001);
 });
 
+test("a CBR MP3 reports the frame bitrate", () => {
+  const frame = new Uint8Array(1044);
+  frame.set(Uint8Array.of(0xff, 0xfb, 0xe0, 0x00), 0);
+  const info = readMediaInfo(frame);
+  assert.ok(info);
+  assert.equal(info.format, "mp3");
+  assert.equal(info.bitrateKbps, 320);
+  assert.equal(info.sampleRate, 44100);
+  assert.equal(info.channels, 2);
+});
+
+test("VBR without a byte count has no bitrate to match", () => {
+  const header = Uint8Array.of(0xff, 0xfb, 0x90, 0x00);
+  const side = new Uint8Array(32);
+  const xing = concat(ascii("Xing"), u32(1), u32(200));
+  const frame = new Uint8Array(417);
+  frame.set(header, 0);
+  frame.set(side, 4);
+  frame.set(xing, 36);
+  const info = readMediaInfo(frame);
+  assert.ok(info);
+  assert.equal(info.bitrateKbps, null);
+});
+
 test("FLAC duration comes from STREAMINFO", () => {
   const info = new Uint8Array(34);
   const sampleRate = 44100;

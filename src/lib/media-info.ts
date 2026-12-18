@@ -1,9 +1,14 @@
 import { id3v2Span } from "./tags.ts";
 
+export type MediaFormat = "mp3" | "wav" | "flac" | "m4a";
+
 export type MediaInfo = {
   duration: number;
   sampleRate: number;
   channels: number;
+  format: MediaFormat;
+  /** MP3 bitrate in kb/s. Null for other formats, and for VBR without a byte count. */
+  bitrateKbps: number | null;
 };
 
 const MPEG1_L3 = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0];
@@ -74,7 +79,7 @@ function readWav(data: Uint8Array): MediaInfo | null {
   if (!sampleRate || !channels || !bits || !dataBytes) return null;
   const duration = dataBytes / (sampleRate * channels * (bits / 8));
   if (!Number.isFinite(duration) || duration <= 0) return null;
-  return { duration, sampleRate, channels };
+  return { duration, sampleRate, channels, format: "wav", bitrateKbps: null };
 }
 
 function readMp3(data: Uint8Array): MediaInfo | null {
@@ -110,10 +115,27 @@ function readMp3(data: Uint8Array): MediaInfo | null {
   const xingAt = offset + 4 + side;
   if (xingAt + 12 <= data.length) {
     const mark = latin(data, xingAt, 4);
-    if ((mark === "Xing" || mark === "Info") && (u32(data, xingAt + 4) & 1) !== 0) {
-      const frames = u32(data, xingAt + 8);
+    if (mark === "Xing" || mark === "Info") {
+      const flags = u32(data, xingAt + 4);
+      let cursor = xingAt + 8;
+      let frames = 0;
+      let payloadBytes = 0;
+      if ((flags & 1) !== 0 && cursor + 4 <= data.length) {
+        frames = u32(data, cursor);
+        cursor += 4;
+      }
+      if ((flags & 2) !== 0 && cursor + 4 <= data.length) {
+        payloadBytes = u32(data, cursor);
+      }
       if (frames > 0) {
-        return { duration: (frames * samplesPerFrame) / sampleRate, sampleRate, channels };
+        const duration = (frames * samplesPerFrame) / sampleRate;
+        const bitrateKbps =
+          mark === "Xing"
+            ? payloadBytes > 0
+              ? Math.round((payloadBytes * 8) / duration / 1000)
+              : null
+            : kbps;
+        return { duration, sampleRate, channels, format: "mp3", bitrateKbps };
       }
     }
   }
@@ -137,7 +159,13 @@ function readMp3(data: Uint8Array): MediaInfo | null {
     cursor += frameLength;
   }
   if (frames === 0) return null;
-  return { duration: (frames * samplesPerFrame) / sampleRate, sampleRate, channels };
+  return {
+    duration: (frames * samplesPerFrame) / sampleRate,
+    sampleRate,
+    channels,
+    format: "mp3",
+    bitrateKbps: kbps,
+  };
 }
 
 function readFlac(data: Uint8Array): MediaInfo | null {
@@ -147,7 +175,7 @@ function readFlac(data: Uint8Array): MediaInfo | null {
   const channels = readBits(data.subarray(8), 100, 3) + 1;
   const samples = readBits(data.subarray(8), 108, 36);
   if (!sampleRate || !samples) return null;
-  return { duration: samples / sampleRate, sampleRate, channels };
+  return { duration: samples / sampleRate, sampleRate, channels, format: "flac", bitrateKbps: null };
 }
 
 function readMp4(data: Uint8Array): MediaInfo | null {
@@ -178,6 +206,8 @@ function readMp4(data: Uint8Array): MediaInfo | null {
     duration: duration / timescale,
     sampleRate: sampleRate || timescale,
     channels: channels || 2,
+    format: "m4a",
+    bitrateKbps: null,
   };
 }
 

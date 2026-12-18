@@ -19,7 +19,7 @@ export type LoadedTrack = {
   buffer: AudioBuffer;
 };
 
-export type QualityId = "best" | "most" | "smaller" | "smallest";
+export type QualityId = "highest" | "best" | "most" | "smaller" | "smallest";
 
 export type Quality = {
   id: QualityId;
@@ -32,9 +32,17 @@ export type Quality = {
 
 export const QUALITIES: Quality[] = [
   {
+    id: "highest",
+    label: "Highest quality",
+    hint: "320 kbps stereo MP3. The top LAME preset.",
+    kbps: 320,
+    sampleRate: 44100,
+    channels: 2,
+  },
+  {
     id: "best",
     label: "Best quality",
-    hint: "256 kbps stereo MP3. Closest to the original.",
+    hint: "256 kbps stereo MP3.",
     kbps: 256,
     sampleRate: 44100,
     channels: 2,
@@ -64,6 +72,10 @@ export const QUALITIES: Quality[] = [
     channels: 2,
   },
 ];
+
+export function qualityById(id: QualityId): Quality {
+  return QUALITIES.find((item) => item.id === id) ?? QUALITIES.find((item) => item.id === "most")!;
+}
 
 const AUDIO_EXT = new Set([
   "wav",
@@ -127,6 +139,8 @@ export type TrackInfo = {
   duration: number;
   sampleRate: number;
   channels: number;
+  format: string | null;
+  bitrateKbps: number | null;
   tags: Tags;
   tagBytes: Uint8Array | null;
 };
@@ -153,6 +167,8 @@ export async function loadTrackInfo(file: File): Promise<TrackInfo> {
       duration: buffer.duration,
       sampleRate: buffer.sampleRate,
       channels: buffer.numberOfChannels,
+      format: null,
+      bitrateKbps: null,
       tags,
       tagBytes,
     };

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  clampEncoder,
   clampPieceKiB,
   clampThreads,
   defaultSettings,
@@ -26,6 +27,7 @@ test("the default leaves two cores free and keeps at least one thread", () => {
   assert.equal(settings.mode, "dark");
   assert.equal(settings.threads, 6);
   assert.equal(settings.pieceKiB, 256);
+  assert.equal(settings.encoder, "lame");
 });
 
 test("piece size stays inside 64–2048 KiB and defaults to 256", () => {
@@ -37,4 +39,10 @@ test("piece size stays inside 64–2048 KiB and defaults to 256", () => {
   assert.equal(clampPieceKiB(9_999_999), 2048);
   assert.equal(pieceBytes(9_999_999), 2048 * 1024);
   assert.equal(pieceBytes(256), 256 * 1024);
+});
+
+test("an unknown encoder stays on LAME", () => {
+  assert.equal(clampEncoder("lame"), "lame");
+  assert.equal(clampEncoder("other"), "lame");
+  assert.equal(clampEncoder(undefined), "lame");
 });
