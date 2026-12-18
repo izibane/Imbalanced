@@ -234,9 +234,15 @@ export async function renderExport(track: LoadedTrack, quality: Quality): Promis
   return audioBlob(mp3, "audio/mpeg");
 }
 
-export function outputName(fileName: string): string {
+export function exportExtension(encoder: string): string {
+  if (encoder === "opus") return "opus";
+  if (encoder === "flac") return "flac";
+  return "mp3";
+}
+
+export function outputName(fileName: string, encoder = "lame"): string {
   const base = fileName.replace(/\.[^.]+$/, "") || "audio";
-  return `${base}.imbalanced.mp3`;
+  return `${base}.imbalanced.${exportExtension(encoder)}`;
 }
 
 function writeString(view: DataView, offset: number, text: string) {

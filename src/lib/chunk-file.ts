@@ -14,7 +14,16 @@ type DesktopBridge = {
 
 function desktopBridge(): DesktopBridge | null {
   const bridge = (globalThis as { imbalanced?: DesktopBridge }).imbalanced;
-  return typeof bridge?.write === "function" ? bridge : null;
+  if (typeof bridge?.write === "function") return bridge;
+  if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+    return {
+      async write(name, bytes, append) {
+        const { invoke } = await import("@tauri-apps/api/core");
+        return invoke<string>("write_export", { name, bytes, append });
+      },
+    };
+  }
+  return null;
 }
 
 function androidNative(): boolean {
