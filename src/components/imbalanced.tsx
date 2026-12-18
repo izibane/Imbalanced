@@ -3,6 +3,7 @@ import { AudioLines, Check, FileAudio, FolderOpen, RotateCcw, Settings } from "l
 import { APP_TITLE } from "@/lib/version";
 import {
   QUALITIES,
+  qualityById,
   estimateBytes,
   formatBytes,
   formatDuration,
@@ -17,13 +18,16 @@ import {
   type SaveResult,
   type Tags,
 } from "@/lib/audio";
-import { audioBlob, encodeMp3 } from "@/lib/mp3-encode";
+import { audioBlob, encodeWith } from "@/lib/mp3-encode";
+import { matchesSelectedQuality } from "@/lib/quality";
 import type { EncodePool } from "@/lib/encode-pool";
 import { notifyExportFinished, prepareExportNotice } from "@/lib/notify";
 import { mapPool } from "@/lib/pool";
 import {
+  ENCODERS,
   THEME_LABEL,
   applySettings,
+  clampEncoder,
   clampPieceKiB,
   clampThreads,
   coreCount,
@@ -41,7 +45,7 @@ import { applyTags } from "@/lib/tags";
 import { zipStored } from "@/lib/zip";
 
 type Phase = "pick" | "reading" | "bad" | "review" | "working" | "done";
-type RowStatus = "ready" | "queued" | "working" | "done" | "error";
+type RowStatus = "ready" | "queued" | "working" | "done" | "kept" | "error";
 type BatchItem = {
   id: string;
   file: File;
@@ -50,6 +54,8 @@ type BatchItem = {
   duration: number;
   sampleRate: number;
   channels: number;
+  format: string | null;
+  bitrateKbps: number | null;
   tags: Tags;
   status: RowStatus;
 };
@@ -60,6 +66,7 @@ const STATUS_LABEL: Record<RowStatus, string> = {
   queued: "Queued",
   working: "Compressing",
   done: "Done",
+  kept: "Kept",
   error: "Failed",
 };
 
@@ -89,7 +96,7 @@ export function Imbalanced() {
   const cancelRef = useRef(false);
   const poolRef = useRef<EncodePool | null>(null);
 
-  const quality = QUALITIES.find((item) => item.id === qualityId) ?? QUALITIES[1];
+  const quality = qualityById(qualityId);
 
   useEffect(() => {
     document.title = APP_TITLE;
@@ -240,6 +247,8 @@ export function Imbalanced() {
             duration: track.duration,
             sampleRate: track.sampleRate,
             channels: track.channels,
+            format: track.format,
+            bitrateKbps: track.bitrateKbps,
             tags: track.tags,
             status: "ready" as const,
           };
@@ -322,6 +331,7 @@ export function Imbalanced() {
     const label = fileLabel(place, zip);
     const pieces = pieceKiB;
     const songCount = tracks.length;
+    const algorithm = clampEncoder(settings.encoder);
     cancelRef.current = false;
     await prepareExportNotice();
     setError("");
@@ -337,6 +347,12 @@ export function Imbalanced() {
       poolRef.current = pool;
       const encoded = await mapPool(tracks, threads, async (track, index) => {
         if (cancelRef.current) throw new Error("cancelled");
+        if (matchesSelectedQuality(track, quality)) {
+          const original = new Uint8Array(await track.file.arrayBuffer());
+          mark(index, "kept");
+          bump(0, 1);
+          return { name: outputName(track.fileName), data: original };
+        }
         mark(index, "working");
         bump(1, 0);
         try {
@@ -351,11 +367,13 @@ export function Imbalanced() {
                 quality.channels,
                 quality.sampleRate,
                 quality.kbps,
+                algorithm,
               );
             } catch (error) {
               if (cancelRef.current) throw error;
               workers = false;
-              mp3 = encodeMp3(
+              mp3 = encodeWith(
+                algorithm,
                 pcm.left,
                 pcm.right,
                 quality.channels,
@@ -364,7 +382,8 @@ export function Imbalanced() {
               );
             }
           } else {
-            mp3 = encodeMp3(
+            mp3 = encodeWith(
+              algorithm,
               pcm.left,
               pcm.right,
               quality.channels,
@@ -610,7 +629,9 @@ export function Imbalanced() {
                         <span className="shrink-0 text-muted">
                           {phase === "working"
                             ? STATUS_LABEL[item.status]
-                            : `${formatDuration(item.duration)} · ${formatBytes(item.bytes)}`}
+                            : `${formatDuration(item.duration)} · ${formatBytes(item.bytes)}${
+                                matchesSelectedQuality(item, quality) ? " · already this quality" : ""
+                              }`}
                         </span>
                       </li>
                     ))}
@@ -626,10 +647,9 @@ export function Imbalanced() {
                   </p>
                 </div>
                 <p className="mt-1 text-sm leading-relaxed text-muted">
-                  About {formatBytes(estimate)} · {quality.kbps} kbps stereo MP3.
-                  {savedRatio > 2
-                    ? " Already compressed files only shrink when this is below their bitrate."
-                    : " This preset is not smaller than the file you loaded."}
+                  About {formatBytes(estimate)} · {quality.kbps} kbps stereo MP3 at{" "}
+                  {quality.sampleRate / 1000} kHz. An MP3 is copied unchanged when its bitrate,
+                  sample rate, and channel count already match.
                 </p>
                 <div className="mt-4 grid gap-2" role="radiogroup" aria-label="Quality">
                   {QUALITIES.map((item) => {
@@ -807,6 +827,37 @@ export function Imbalanced() {
                 })}
               </div>
             </div>
+            <fieldset className="mt-5">
+              <legend className="text-sm font-semibold">Encoder</legend>
+              {ENCODERS.map((encoder) => {
+                const active = settings.encoder === encoder.id;
+                return (
+                  <label
+                    key={encoder.id}
+                    className={
+                      "mt-2 flex min-h-11 items-center gap-3 rounded-control px-3 ring-1 " +
+                      (active ? "bg-bg ring-accent" : "bg-bg ring-line")
+                    }
+                  >
+                    <input
+                      type="radio"
+                      name="encoder"
+                      checked={active}
+                      onChange={() =>
+                        setSettings((current) => ({
+                          ...current,
+                          encoder: clampEncoder(encoder.id),
+                        }))
+                      }
+                    />
+                    <span>
+                      <span className="block text-sm font-semibold">{encoder.label}</span>
+                      <span className="block text-sm text-muted">{encoder.hint}</span>
+                    </span>
+                  </label>
+                );
+              })}
+            </fieldset>
             <label className="mt-5 block text-sm font-semibold" htmlFor="threads">
               Compression threads
               <input

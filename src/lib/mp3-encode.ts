@@ -36,6 +36,22 @@ export function encodeMp3(
   return out;
 }
 
+/** The encoder named in Settings. LAME is the only algorithm for now. */
+export function encodeWith(
+  algorithm: string,
+  left: Int16Array,
+  right: Int16Array,
+  channels: 1 | 2,
+  sampleRate: number,
+  kbps: number,
+): Uint8Array {
+  switch (algorithm) {
+    case "lame":
+    default:
+      return encodeMp3(left, right, channels, sampleRate, kbps);
+  }
+}
+
 /** A Blob whose backing buffer is a plain ArrayBuffer (DOM BlobPart). */
 export function audioBlob(bytes: Uint8Array, type: string): Blob {
   const copy = new ArrayBuffer(bytes.byteLength);

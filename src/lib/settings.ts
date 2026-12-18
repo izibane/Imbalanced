@@ -15,12 +15,23 @@ export const PIECE_MIN_KIB = 64;
 export const PIECE_MAX_KIB = 2048;
 export const PIECE_STEP_KIB = 64;
 
+export const ENCODERS = [
+  {
+    id: "lame",
+    label: "LAME",
+    hint: "MP3 encoder. The only algorithm for now.",
+  },
+] as const;
+
+export type EncoderId = (typeof ENCODERS)[number]["id"];
+
 export type Settings = {
   theme: typeof THEME_ID;
   mode: ColorMode;
   threads: number;
   /** Android save piece size, in KiB. Always clamped to the safe range. */
   pieceKiB: number;
+  encoder: EncoderId;
   /** Bumped when the default thread count changes, so an old automatic value is not kept. */
   revision: number;
 };
@@ -55,6 +66,11 @@ export function pieceBytes(kib: unknown): number {
   return clampPieceKiB(kib) * 1024;
 }
 
+/** Unknown algorithms stay on LAME until another encoder is added. */
+export function clampEncoder(value: unknown): EncoderId {
+  return ENCODERS.some((encoder) => encoder.id === value) ? (value as EncoderId) : "lame";
+}
+
 /** Clamp a thread choice to 1..cores. Invalid values use the default, not every core. */
 export function clampThreads(value: unknown, cores: number): number {
   const max = Math.max(1, Math.floor(cores) || 1);
@@ -69,6 +85,7 @@ export function defaultSettings(cores = coreCount()): Settings {
     mode: "dark",
     threads: defaultThreads(cores),
     pieceKiB: PIECE_DEFAULT_KIB,
+    encoder: "lame",
     revision: SETTINGS_REVISION,
   };
 }
@@ -87,6 +104,7 @@ export function loadSettings(cores = coreCount()): Settings {
       mode,
       threads: savedChoice ? clampThreads(parsed.threads, cores) : defaultThreads(cores),
       pieceKiB: clampPieceKiB(parsed.pieceKiB),
+      encoder: clampEncoder(parsed.encoder),
       revision: SETTINGS_REVISION,
     };
   } catch {
