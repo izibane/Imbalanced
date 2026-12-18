@@ -4,10 +4,23 @@ export const THEME_LABEL = "Iris";
 
 export type ColorMode = "dark" | "light";
 
+/** Android writes the export in pieces of this many kibibytes. */
+export const PIECE_DEFAULT_KIB = 256;
+/** Smaller pieces use more bridge calls and less memory. */
+export const PIECE_MIN_KIB = 64;
+/**
+ * Larger than this and one base64 piece can exhaust the WebView heap.
+ * The crash that this cap avoids was a single ~140 MB string.
+ */
+export const PIECE_MAX_KIB = 2048;
+export const PIECE_STEP_KIB = 64;
+
 export type Settings = {
   theme: typeof THEME_ID;
   mode: ColorMode;
   threads: number;
+  /** Android save piece size, in KiB. Always clamped to the safe range. */
+  pieceKiB: number;
   /** Bumped when the default thread count changes, so an old automatic value is not kept. */
   revision: number;
 };
@@ -27,6 +40,21 @@ export function defaultThreads(cores: number): number {
   return Math.max(1, count - 2);
 }
 
+/**
+ * Keep a piece size inside 64–2048 KiB, on a 64 KiB step.
+ * Missing or junk values stay at 256 KiB, the size that avoided the zip OOM.
+ */
+export function clampPieceKiB(value: unknown): number {
+  const numeric = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(numeric)) return PIECE_DEFAULT_KIB;
+  const stepped = Math.round(numeric / PIECE_STEP_KIB) * PIECE_STEP_KIB;
+  return Math.min(PIECE_MAX_KIB, Math.max(PIECE_MIN_KIB, stepped));
+}
+
+export function pieceBytes(kib: unknown): number {
+  return clampPieceKiB(kib) * 1024;
+}
+
 /** Clamp a thread choice to 1..cores. Invalid values use the default, not every core. */
 export function clampThreads(value: unknown, cores: number): number {
   const max = Math.max(1, Math.floor(cores) || 1);
@@ -40,6 +68,7 @@ export function defaultSettings(cores = coreCount()): Settings {
     theme: THEME_ID,
     mode: "dark",
     threads: defaultThreads(cores),
+    pieceKiB: PIECE_DEFAULT_KIB,
     revision: SETTINGS_REVISION,
   };
 }
@@ -57,6 +86,7 @@ export function loadSettings(cores = coreCount()): Settings {
       theme: THEME_ID,
       mode,
       threads: savedChoice ? clampThreads(parsed.threads, cores) : defaultThreads(cores),
+      pieceKiB: clampPieceKiB(parsed.pieceKiB),
       revision: SETTINGS_REVISION,
     };
   } catch {

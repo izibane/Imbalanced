@@ -19,12 +19,17 @@ import {
 } from "@/lib/audio";
 import { audioBlob, encodeMp3 } from "@/lib/mp3-encode";
 import type { EncodePool } from "@/lib/encode-pool";
+import { notifyExportFinished, prepareExportNotice } from "@/lib/notify";
 import { mapPool } from "@/lib/pool";
 import {
   THEME_LABEL,
   applySettings,
+  clampPieceKiB,
   clampThreads,
   coreCount,
+  PIECE_MAX_KIB,
+  PIECE_MIN_KIB,
+  PIECE_STEP_KIB,
   SETTINGS_KEY,
   defaultSettings,
   loadSettings,
@@ -120,6 +125,7 @@ export function Imbalanced() {
   const savedRatio =
     sourceBytes && estimate > 0 ? Math.round((1 - estimate / sourceBytes) * 100) : 0;
   const threads = clampThreads(settings.threads, cores);
+  const pieceKiB = clampPieceKiB(settings.pieceKiB);
 
   function fileLabel(name: string, zip: boolean) {
     const trimmed = name.trim();
@@ -314,7 +320,10 @@ export function Imbalanced() {
     if (tracks.length === 0 || phase === "working") return;
     const zip = tracks.length > 1 && asZip;
     const label = fileLabel(place, zip);
+    const pieces = pieceKiB;
+    const songCount = tracks.length;
     cancelRef.current = false;
+    await prepareExportNotice();
     setError("");
     setLive({ done: 0, active: 0, peak: 0 });
     setTracks((rows) => rows.map((row) => ({ ...row, status: "queued" })));
@@ -376,7 +385,7 @@ export function Imbalanced() {
       if (cancelRef.current) throw new Error("cancelled");
       if (zip) {
         const archive = zipStored(encoded);
-        const saved = await saveBlob(archive, label);
+        const saved = await saveBlob(archive, label, pieces);
         setSavedHow(saved.how);
         setSavedWhere(saved.location);
         setSavedBytes(archive.size);
@@ -385,7 +394,7 @@ export function Imbalanced() {
         let saved: SaveResult = { how: "download", location: "" };
         for (const part of encoded) {
           total += part.data.byteLength;
-          saved = await saveBlob(audioBlob(part.data, "audio/mpeg"), part.name);
+          saved = await saveBlob(audioBlob(part.data, "audio/mpeg"), part.name, pieces);
         }
         setSavedHow(saved.how);
         setSavedWhere(saved.location);
@@ -394,6 +403,7 @@ export function Imbalanced() {
       setSavedAs(label);
       setProgress("");
       setPhase("done");
+      void notifyExportFinished(songCount, label);
     } catch (error) {
       const cancelled =
         cancelRef.current || (error instanceof Error && error.message === "cancelled");
@@ -819,6 +829,28 @@ export function Imbalanced() {
               {threads} of {cores} {cores === 1 ? "core" : "cores"}. The default leaves two cores
               free (8 cores start at 6, 2 cores start at 1). Each thread reads or compresses one
               song at a time. You can still use every core.
+            </p>
+            <label className="mt-5 block text-sm font-semibold" htmlFor="piece-size">
+              Android save piece size
+              <input
+                id="piece-size"
+                type="range"
+                min={PIECE_MIN_KIB}
+                max={PIECE_MAX_KIB}
+                step={PIECE_STEP_KIB}
+                value={pieceKiB}
+                onChange={(event) =>
+                  setSettings((current) => ({
+                    ...current,
+                    pieceKiB: clampPieceKiB(Number(event.target.value)),
+                  }))
+                }
+                className="mt-3 w-full"
+              />
+            </label>
+            <p className="mt-1 text-sm leading-relaxed text-muted">
+              {pieceKiB} KB. Android writes the file in pieces so a large zip is not one string.
+              256 KB is the default. The range is {PIECE_MIN_KIB}–{PIECE_MAX_KIB} KB.
             </p>
             <button
               type="button"
