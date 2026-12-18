@@ -5,6 +5,11 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
+// Windows toasts are dropped unless this is set before any window opens.
+if (process.platform === "win32") {
+  app.setAppUserModelId("app.imbalanced.compressor");
+}
+
 protocol.registerSchemesAsPrivileged([
   {
     scheme: "app",

@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { clampThreads, defaultSettings, defaultThreads } from "./settings.ts";
+import {
+  clampPieceKiB,
+  clampThreads,
+  defaultSettings,
+  defaultThreads,
+  pieceBytes,
+} from "./settings.ts";
 
 test("clampThreads stays inside 1..cores", () => {
   assert.equal(clampThreads(0, 4), 1);
@@ -19,4 +25,16 @@ test("the default leaves two cores free and keeps at least one thread", () => {
   assert.equal(settings.theme, "iris");
   assert.equal(settings.mode, "dark");
   assert.equal(settings.threads, 6);
+  assert.equal(settings.pieceKiB, 256);
+});
+
+test("piece size stays inside 64–2048 KiB and defaults to 256", () => {
+  assert.equal(clampPieceKiB(undefined), 256);
+  assert.equal(clampPieceKiB("nope"), 256);
+  assert.equal(clampPieceKiB(1), 64);
+  assert.equal(clampPieceKiB(256), 256);
+  assert.equal(clampPieceKiB(300), 320);
+  assert.equal(clampPieceKiB(9_999_999), 2048);
+  assert.equal(pieceBytes(9_999_999), 2048 * 1024);
+  assert.equal(pieceBytes(256), 256 * 1024);
 });

@@ -1,5 +1,6 @@
 import { base64Chunks } from "@/lib/base64-chunks";
 import { ANDROID_SAVE_LOCATION, deviceSavePath } from "@/lib/device-save";
+import { PIECE_DEFAULT_KIB, pieceBytes } from "@/lib/settings";
 import { readMediaInfo } from "@/lib/media-info";
 import { audioBlob, encodeMp3 } from "@/lib/mp3-encode";
 import { preservedTag, readTags, type Tags } from "@/lib/tags";
@@ -283,10 +284,14 @@ export type SaveResult = {
  * Browser and desktop builds download the file. The Android shell writes it
  * under Documents/Imbalanced in small pieces and does not open the share sheet.
  * One base64 string of the whole zip is what exhausted the WebView heap
- * (about 143 MB, fastSubString).
+ * (about 143 MB, fastSubString). `pieceKiB` is clamped to 64–2048 before use.
  */
-export async function saveBlob(blob: Blob, filename: string): Promise<SaveResult> {
-  const native = await saveOnDevice(blob, filename);
+export async function saveBlob(
+  blob: Blob,
+  filename: string,
+  pieceKiB = PIECE_DEFAULT_KIB,
+): Promise<SaveResult> {
+  const native = await saveOnDevice(blob, filename, pieceKiB);
   if (native) return { how: "saved", location: ANDROID_SAVE_LOCATION };
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
@@ -299,13 +304,13 @@ export async function saveBlob(blob: Blob, filename: string): Promise<SaveResult
   return { how: "download", location: "" };
 }
 
-async function saveOnDevice(blob: Blob, filename: string): Promise<boolean> {
+async function saveOnDevice(blob: Blob, filename: string, pieceKiB: number): Promise<boolean> {
   const cap = (globalThis as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
   if (!cap?.isNativePlatform?.()) return false;
   const { Directory, Filesystem } = await import("@capacitor/filesystem");
   const path = deviceSavePath(filename);
   const bytes = new Uint8Array(await blob.arrayBuffer());
-  const chunks = base64Chunks(bytes, 256 * 1024);
+  const chunks = base64Chunks(bytes, pieceBytes(pieceKiB));
   await Filesystem.writeFile({
     path,
     data: chunks[0] ?? "",
