@@ -19,7 +19,17 @@ export const ENCODERS = [
   {
     id: "lame",
     label: "LAME",
-    hint: "MP3 encoder. The only algorithm for now.",
+    hint: "MP3 at the selected bitrate. 320 kb/s is the top preset.",
+  },
+  {
+    id: "opus",
+    label: "Opus",
+    hint: "Ogg Opus at the selected bitrate. Often smaller than MP3 for the same setting.",
+  },
+  {
+    id: "flac",
+    label: "FLAC",
+    hint: "Lossless, compression level 5. The bitrate control does not change the audio.",
   },
 ] as const;
 
@@ -32,6 +42,8 @@ export type Settings = {
   /** Android save piece size, in KiB. Always clamped to the safe range. */
   pieceKiB: number;
   encoder: EncoderId;
+  /** Encode the first song with every format and record time and size. */
+  compare: boolean;
   /** Bumped when the default thread count changes, so an old automatic value is not kept. */
   revision: number;
 };
@@ -71,6 +83,10 @@ export function clampEncoder(value: unknown): EncoderId {
   return ENCODERS.some((encoder) => encoder.id === value) ? (value as EncoderId) : "lame";
 }
 
+export function clampCompare(value: unknown): boolean {
+  return value === true;
+}
+
 /** Clamp a thread choice to 1..cores. Invalid values use the default, not every core. */
 export function clampThreads(value: unknown, cores: number): number {
   const max = Math.max(1, Math.floor(cores) || 1);
@@ -86,6 +102,7 @@ export function defaultSettings(cores = coreCount()): Settings {
     threads: defaultThreads(cores),
     pieceKiB: PIECE_DEFAULT_KIB,
     encoder: "lame",
+    compare: false,
     revision: SETTINGS_REVISION,
   };
 }
@@ -105,6 +122,7 @@ export function loadSettings(cores = coreCount()): Settings {
       threads: savedChoice ? clampThreads(parsed.threads, cores) : defaultThreads(cores),
       pieceKiB: clampPieceKiB(parsed.pieceKiB),
       encoder: clampEncoder(parsed.encoder),
+      compare: clampCompare(parsed.compare),
       revision: SETTINGS_REVISION,
     };
   } catch {

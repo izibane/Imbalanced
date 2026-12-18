@@ -9,7 +9,7 @@ The same interface runs in a browser, as a Linux AppImage, as a Windows executab
 - Open one audio file, several files, or a folder of files.
 - Compress more than one song at the same time. Each worker thread encodes one song. The Settings control is how many of those threads run, from 1 up to the number of cores the device reports (`navigator.hardwareConcurrency`, capped at 32). The default is two cores below that count, and at least one: 2 cores use 1 thread, 8 cores use 6. Songs beyond that wait in a queue. A thread count you already saved is kept.
 - Decode files the platform Web Audio decoder accepts. The picker accepts WAV, MP3, FLAC, Ogg, Opus, M4A, AAC, AIFF, WebM, and CAF. WAV and MP3 are the formats that decode reliably. The others succeed only when that platform's decoder supports them. Android follows the system WebView, which does not support every format Chromium does.
-- Change the export quality. Output is always stereo MP3 at 44.1 kHz. The presets are:
+- Change the export quality. LAME and Opus are stereo. LAME is 44.1 kHz. Opus is resampled to 48 kHz. The bitrate presets are:
 
   | Preset                 | Bitrate  |
   | ---------------------- | -------- |
@@ -62,13 +62,15 @@ npm run build:shell
 
 ## Desktop
 
+The desktop app is a Rust shell (Tauri). It uses the system web view: WebView2 on Windows, WebKitGTK on Linux. Chromium is not bundled.
+
 Linux AppImage:
 
 ```sh
 npm run desktop:linux
 ```
 
-The file is `release/Imbalanced-<version>.AppImage` (the version in `package.json`). Mark it executable and run it. The AppImage mounts itself with FUSE (`libfuse.so.2`). If that library is not installed, extract it with `--appimage-extract` and run `squashfs-root/Imbalanced`.
+Needs Rust, GTK 3, and WebKitGTK 4.1. The AppImage is under `src-tauri/target/release/bundle/appimage/`. Mark it executable and run it. It still needs FUSE (`libfuse.so.2`) to mount.
 
 Windows:
 
@@ -76,11 +78,17 @@ Windows:
 npm run desktop:win
 ```
 
-This produces a zip in `release/` with `Imbalanced.exe` and the files it needs. Unzip it and run `Imbalanced.exe`. A single-file NSIS installer is not built here: that target needs Wine, which is not installed. The zip is the Windows build.
+This builds `src-tauri/target/release/imbalanced.exe`. Windows 10 and 11 need the WebView2 runtime, which current Windows already includes. The release workflow zips that executable.
 
-Both commands need network access the first time, because Electron downloads its runtime.
+Exports and logs go to Documents/Imbalanced. A finished export posts a desktop notification through the Rust shell.
 
-The desktop download is large because it includes Chromium. The app interface itself is about 1 MB. The package keeps only the English locale packs (`en-US` and `en-GB`) so it is not also shipping every other language. It will not get down to the Android APK size. The APK uses the phone's WebView. The desktop app has to bring its own.
+## Formats
+
+Settings chooses the export format: LAME (MP3), Opus, or FLAC. LAME and Opus use the selected bitrate. FLAC is lossless at compression level 5, so the bitrate does not change the audio. Opus keeps title, artist, and album. FLAC export does not copy tags. MP3 still copies the source ID3 tag.
+
+Turn on “Compare LAME, Opus, and FLAC on the first song” to encode that song three ways before the batch. The log records each format’s time and size. The saved files still use the selected format.
+
+The interface shows how long the compression has been running. When it finishes, the log line includes `elapsed` and `elapsedMs`.
 
 `server/` and `migrations/auth/` are not in that download. They stay in the repository because the preview build and the tests read them: `vite.config.ts` points Nitro at `server/`, and the migration tests require `migrations/auth/0001_auth.sql` to be present and unused. The app does not apply that schema.
 

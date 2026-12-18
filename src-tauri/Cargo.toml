@@ -1,0 +1,24 @@
+[package]
+name = "imbalanced"
+version = "0.1.5"
+description = "Offline audio compressor"
+edition = "2021"
+rust-version = "1.77"
+
+[lib]
+name = "imbalanced_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8.1", features = [] }
+
+[dependencies]
+dirs = "6"
+notify-rust = "4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2.13.1", features = [] }
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]

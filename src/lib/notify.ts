@@ -99,6 +99,11 @@ async function desktopPermission(): Promise<boolean> {
 }
 
 async function notifyDesktop(notice: ExportNotice): Promise<boolean> {
+  if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("notify_done", { title: notice.title, body: notice.body });
+    return true;
+  }
   if (!(await desktopPermission())) return false;
   new Notification(notice.title, { body: notice.body, tag: "imbalanced-export" });
   return true;

@@ -87,6 +87,7 @@ export function createEncodePool(size: number) {
       sampleRate: number,
       kbps: number,
       algorithm = "lame",
+      meta?: { title?: string; artist?: string; album?: string },
     ): Promise<Uint8Array> {
       return acquire().then(
         (worker) =>
@@ -102,7 +103,7 @@ export function createEncodePool(size: number) {
             );
             try {
               worker.postMessage(
-                { id, algorithm, channels, sampleRate, kbps, left: leftCopy, right: rightCopy },
+                { id, algorithm, channels, sampleRate, kbps, meta, left: leftCopy, right: rightCopy },
                 [leftCopy, rightCopy],
               );
             } catch (error) {

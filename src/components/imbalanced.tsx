@@ -11,6 +11,7 @@ import {
   loadTrack,
   loadTrackInfo,
   makeSampleSet,
+  exportExtension,
   outputName,
   renderPcm,
   saveBlob,
@@ -18,7 +19,9 @@ import {
   type SaveResult,
   type Tags,
 } from "@/lib/audio";
-import { audioBlob, encodeWith } from "@/lib/mp3-encode";
+import { audioBlob } from "@/lib/mp3-encode";
+import { compareFormats, encodeFormat, type CompareRow } from "@/lib/codecs";
+import { formatElapsed } from "@/lib/elapsed";
 import { matchesSelectedQuality } from "@/lib/quality";
 import type { EncodePool } from "@/lib/encode-pool";
 import { notifyExportFinished, prepareExportNotice } from "@/lib/notify";
@@ -88,6 +91,9 @@ export function Imbalanced() {
   const [savedHow, setSavedHow] = useState<"download" | "saved">("download");
   const [savedWhere, setSavedWhere] = useState("");
   const [logWhere, setLogWhere] = useState("");
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const [comparison, setComparison] = useState<CompareRow[]>([]);
+  const startedRef = useRef(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settings, setSettings] = useState<AppSettings>(() => defaultSettings(4));
   const [cores, setCores] = useState(4);
@@ -106,6 +112,14 @@ export function Imbalanced() {
   useEffect(() => {
     document.title = APP_TITLE;
   }, []);
+
+  useEffect(() => {
+    if (phase !== "working") return;
+    const timer = window.setInterval(() => {
+      setElapsedMs(performance.now() - startedRef.current);
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [phase]);
 
   useEffect(() => {
     const count = coreCount();
@@ -139,16 +153,18 @@ export function Imbalanced() {
   const threads = clampThreads(settings.threads, cores);
   const pieceKiB = clampPieceKiB(settings.pieceKiB);
 
-  function fileLabel(name: string, zip: boolean) {
+  function fileLabel(name: string, zip: boolean, encoder: string) {
     const trimmed = name.trim();
     if (tracks.length > 1 && zip) {
       if (trimmed.toLowerCase().endsWith(".zip")) return trimmed;
       const base = (trimmed || "imbalanced").replace(/\.[^.]+$/, "") || "imbalanced";
       return `${base}.zip`;
     }
-    if (trimmed.toLowerCase().endsWith(".mp3")) return trimmed;
-    if (trimmed) return `${trimmed.replace(/\.[^.]+$/, "") || "audio"}.mp3`;
-    return outputName(tracks[0]?.fileName ?? "audio");
+    if (/\.(mp3|opus|flac)$/i.test(trimmed)) return trimmed;
+    if (trimmed) {
+      return `${trimmed.replace(/\.[^.]+$/, "") || "audio"}.${exportExtension(encoder)}`;
+    }
+    return outputName(tracks[0]?.fileName ?? "audio", encoder);
   }
 
   function lockPicker(): boolean {
@@ -280,7 +296,7 @@ export function Imbalanced() {
         return;
       }
       setTracks(loaded);
-      setPlace(loaded.length > 1 ? "imbalanced.zip" : outputName(loaded[0].fileName));
+      setPlace(loaded.length > 1 ? "imbalanced.zip" : outputName(loaded[0].fileName, settings.encoder));
       setAsZip(loaded.length > 1);
       setQualityId("most");
       setProgress("");
@@ -334,11 +350,14 @@ export function Imbalanced() {
   async function confirm() {
     if (tracks.length === 0 || phase === "working") return;
     const zip = tracks.length > 1 && asZip;
-    const label = fileLabel(place, zip);
+    const algorithm = clampEncoder(settings.encoder);
+    const label = fileLabel(place, zip, algorithm);
     const pieces = pieceKiB;
     const songCount = tracks.length;
-    const algorithm = clampEncoder(settings.encoder);
     cancelRef.current = false;
+    startedRef.current = performance.now();
+    setElapsedMs(0);
+    setComparison([]);
     await prepareExportNotice();
     setError("");
     setLive({ done: 0, active: 0, peak: 0 });
@@ -375,12 +394,12 @@ export function Imbalanced() {
       ): Promise<{ name: string; data: Uint8Array } | null> => {
         if (cancelRef.current) throw new Error("cancelled");
         try {
-          if (matchesSelectedQuality(track, quality)) {
+          if (algorithm === "lame" && matchesSelectedQuality(track, quality)) {
             const original = new Uint8Array(await track.file.arrayBuffer());
             mark(index, "kept");
             bump(0, 1);
             await session.line(`kept ${index + 1}/${songCount} ${track.fileName} ${original.length} bytes`);
-            return { name: outputName(track.fileName), data: original };
+            return { name: outputName(track.fileName, algorithm), data: original };
           }
           mark(index, "working");
           bump(1, 0);
@@ -397,6 +416,7 @@ export function Imbalanced() {
                   quality.sampleRate,
                   quality.kbps,
                   algorithm,
+                  track.tags,
                 );
               } catch (error) {
                 if (cancelRef.current) throw error;
@@ -404,32 +424,32 @@ export function Imbalanced() {
                 await session.line(
                   `worker failed ${index + 1}/${songCount} ${track.fileName} ${describeError(error)}`,
                 );
-                mp3 = encodeWith(
+                mp3 = await encodeFormat(
                   algorithm,
                   pcm.left,
                   pcm.right,
-                  quality.channels,
                   quality.sampleRate,
                   quality.kbps,
+                  track.tags,
                 );
               }
             } else {
-              mp3 = encodeWith(
+              mp3 = await encodeFormat(
                 algorithm,
                 pcm.left,
                 pcm.right,
-                quality.channels,
                 quality.sampleRate,
                 quality.kbps,
+                track.tags,
               );
             }
-            mp3 = applyTags(mp3, loaded.tagBytes);
+            if (algorithm === "lame") mp3 = applyTags(mp3, loaded.tagBytes);
           } finally {
             bump(-1, 1);
           }
           mark(index, "done");
           await session.line(`ok ${index + 1}/${songCount} ${track.fileName} ${mp3.length} bytes`);
-          return { name: outputName(track.fileName), data: mp3 };
+          return { name: outputName(track.fileName, algorithm), data: mp3 };
         } catch (error) {
           if (cancelRef.current || (error instanceof Error && error.message === "cancelled")) {
             throw error;
@@ -441,6 +461,17 @@ export function Imbalanced() {
           return null;
         }
       };
+
+      if (settings.compare && tracks[0]) {
+        const sample = await loadTrack(tracks[0].file);
+        const pcm = await renderPcm(sample, quality);
+        const rows = await compareFormats(pcm.left, pcm.right, quality.sampleRate, quality.kbps);
+        setComparison(rows);
+        await session.line(`compare ${tracks[0].fileName}`);
+        for (const row of rows) {
+          await session.line(`compare ${row.label} ${row.ms}ms ${row.bytes} bytes`);
+        }
+      }
 
       const stream = canStreamExport();
       if (stream) {
@@ -494,7 +525,11 @@ export function Imbalanced() {
         }
       }
 
-      await session.line(`finished ok=${songCount - failed} fail=${failed} bytes=${totalBytes}`);
+      const elapsed = Math.round(performance.now() - startedRef.current);
+      setElapsedMs(elapsed);
+      await session.line(
+        `finished ok=${songCount - failed} fail=${failed} bytes=${totalBytes} elapsed=${formatElapsed(elapsed)} elapsedMs=${elapsed}`,
+      );
       if (totalBytes === 0) {
         setPhase("review");
         setError(
@@ -795,7 +830,7 @@ export function Imbalanced() {
                       onChange={(event) => {
                         const next = event.target.checked;
                         setAsZip(next);
-                        setPlace(next ? "imbalanced.zip" : outputName(tracks[0].fileName));
+                        setPlace(next ? "imbalanced.zip" : outputName(tracks[0].fileName, settings.encoder));
                       }}
                       className="size-5"
                     />
@@ -833,8 +868,17 @@ export function Imbalanced() {
               {phase === "working" ? (
                 <p className="text-sm text-muted" aria-live="polite">
                   Encoded {live.done} of {tracks.length}
-                  {live.active > 0 ? ` · ${live.active} at once` : ""}
+                  {live.active > 0 ? ` · ${live.active} at once` : ""} · {formatElapsed(elapsedMs)}
                 </p>
+              ) : null}
+              {comparison.length > 0 ? (
+                <ul className="text-sm leading-relaxed text-muted">
+                  {comparison.map((row) => (
+                    <li key={row.id}>
+                      {row.label}: {row.ms} ms · {formatBytes(row.bytes)}
+                    </li>
+                  ))}
+                </ul>
               ) : null}
               {error ? (
                 <p className="text-sm text-warn" role="alert">
@@ -854,6 +898,7 @@ export function Imbalanced() {
                 {savedHow === "saved" ? `Saved to ${savedWhere}` : "Download started"}: {savedAs} ·{" "}
                 {formatBytes(savedBytes)}
                 {logWhere ? ` · Log: ${logWhere}` : ""}
+                {elapsedMs > 0 ? ` · Took ${formatElapsed(elapsedMs)}` : ""}
                 {savedBytes < sourceBytes
                   ? ` · ${Math.round((1 - savedBytes / sourceBytes) * 100)}% smaller than the original (${formatBytes(sourceBytes)})`
                   : " · This preset is not smaller than the files you loaded. Pick a lower quality."}
@@ -936,12 +981,18 @@ export function Imbalanced() {
                       type="radio"
                       name="encoder"
                       checked={active}
-                      onChange={() =>
-                        setSettings((current) => ({
-                          ...current,
-                          encoder: clampEncoder(encoder.id),
-                        }))
-                      }
+                      onChange={() => {
+                        const next = clampEncoder(encoder.id);
+                        setSettings((current) => ({ ...current, encoder: next }));
+                        setPlace((current) =>
+                          current.toLowerCase().endsWith(".zip")
+                            ? current
+                            : current.replace(
+                                /\.imbalanced\.(mp3|opus|flac)$/i,
+                                `.imbalanced.${exportExtension(next)}`,
+                              ),
+                        );
+                      }}
                     />
                     <span>
                       <span className="block text-sm font-semibold">{encoder.label}</span>
@@ -950,6 +1001,21 @@ export function Imbalanced() {
                   </label>
                 );
               })}
+              <label className="mt-3 flex min-h-11 items-center gap-3 text-sm font-semibold">
+                <input
+                  type="checkbox"
+                  checked={settings.compare}
+                  onChange={(event) =>
+                    setSettings((current) => ({ ...current, compare: event.target.checked }))
+                  }
+                  className="size-5"
+                />
+                Compare LAME, Opus, and FLAC on the first song
+              </label>
+              <p className="mt-1 text-sm leading-relaxed text-muted">
+                When this is on, the first song is encoded three ways before the batch. Time and
+                size are written to the log. The export still uses the format selected above.
+              </p>
             </fieldset>
             <label className="mt-5 block text-sm font-semibold" htmlFor="threads">
               Compression threads
