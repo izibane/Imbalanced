@@ -42,7 +42,11 @@ import {
 } from "@/lib/settings";
 import { nativeAudioPicker, pickNativeAudio } from "@/lib/audio-picker";
 import { applyTags } from "@/lib/tags";
-import { zipStored } from "@/lib/zip";
+import { ANDROID_SAVE_LOCATION } from "@/lib/device-save";
+import { canStreamExport, openDeviceWriter } from "@/lib/chunk-file";
+import { describeError } from "@/lib/log-name";
+import { openSessionLog } from "@/lib/session-log";
+import { createStoredZip, zipStored } from "@/lib/zip";
 
 type Phase = "pick" | "reading" | "bad" | "review" | "working" | "done";
 type RowStatus = "ready" | "queued" | "working" | "done" | "kept" | "error";
@@ -83,6 +87,7 @@ export function Imbalanced() {
   const [savedBytes, setSavedBytes] = useState(0);
   const [savedHow, setSavedHow] = useState<"download" | "saved">("download");
   const [savedWhere, setSavedWhere] = useState("");
+  const [logWhere, setLogWhere] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settings, setSettings] = useState<AppSettings>(() => defaultSettings(4));
   const [cores, setCores] = useState(4);
@@ -301,6 +306,7 @@ export function Imbalanced() {
     setSavedAs("");
     setSavedBytes(0);
     setSavedWhere("");
+    setLogWhere("");
     setProgress("");
     setLive({ done: 0, active: 0, peak: 0 });
   }
@@ -339,39 +345,75 @@ export function Imbalanced() {
     setTracks((rows) => rows.map((row) => ({ ...row, status: "queued" })));
     setProgress("");
     setPhase("working");
+    let log: Awaited<ReturnType<typeof openSessionLog>> | null = null;
     let pool: EncodePool | null = null;
     let workers = true;
+    let failed = 0;
+    let firstError = "";
+    let totalBytes = 0;
+    let saved: SaveResult = { how: "download", location: "" };
     try {
+      log = await openSessionLog([
+        `songs=${songCount}`,
+        `kbps=${quality.kbps}`,
+        `rate=${quality.sampleRate}`,
+        `channels=${quality.channels}`,
+        `encoder=${algorithm}`,
+        `pieces=${pieces}KB`,
+        `zip=${zip}`,
+        `stream=${canStreamExport()}`,
+      ]);
+      setLogWhere(log.where);
+      const session = log;
       const { createEncodePool } = await import("@/lib/encode-pool");
       pool = createEncodePool(threads);
       poolRef.current = pool;
-      const encoded = await mapPool(tracks, threads, async (track, index) => {
+
+      const produce = async (
+        track: (typeof tracks)[number],
+        index: number,
+      ): Promise<{ name: string; data: Uint8Array } | null> => {
         if (cancelRef.current) throw new Error("cancelled");
-        if (matchesSelectedQuality(track, quality)) {
-          const original = new Uint8Array(await track.file.arrayBuffer());
-          mark(index, "kept");
-          bump(0, 1);
-          return { name: outputName(track.fileName), data: original };
-        }
-        mark(index, "working");
-        bump(1, 0);
         try {
-          const loaded = await loadTrack(track.file);
-          const pcm = await renderPcm(loaded, quality);
+          if (matchesSelectedQuality(track, quality)) {
+            const original = new Uint8Array(await track.file.arrayBuffer());
+            mark(index, "kept");
+            bump(0, 1);
+            await session.line(`kept ${index + 1}/${songCount} ${track.fileName} ${original.length} bytes`);
+            return { name: outputName(track.fileName), data: original };
+          }
+          mark(index, "working");
+          bump(1, 0);
           let mp3: Uint8Array;
-          if (workers && pool) {
-            try {
-              mp3 = await pool.encode(
-                pcm.left,
-                pcm.right,
-                quality.channels,
-                quality.sampleRate,
-                quality.kbps,
-                algorithm,
-              );
-            } catch (error) {
-              if (cancelRef.current) throw error;
-              workers = false;
+          try {
+            const loaded = await loadTrack(track.file);
+            const pcm = await renderPcm(loaded, quality);
+            if (workers && pool) {
+              try {
+                mp3 = await pool.encode(
+                  pcm.left,
+                  pcm.right,
+                  quality.channels,
+                  quality.sampleRate,
+                  quality.kbps,
+                  algorithm,
+                );
+              } catch (error) {
+                if (cancelRef.current) throw error;
+                workers = false;
+                await session.line(
+                  `worker failed ${index + 1}/${songCount} ${track.fileName} ${describeError(error)}`,
+                );
+                mp3 = encodeWith(
+                  algorithm,
+                  pcm.left,
+                  pcm.right,
+                  quality.channels,
+                  quality.sampleRate,
+                  quality.kbps,
+                );
+              }
+            } else {
               mp3 = encodeWith(
                 algorithm,
                 pcm.left,
@@ -381,60 +423,110 @@ export function Imbalanced() {
                 quality.kbps,
               );
             }
-          } else {
-            mp3 = encodeWith(
-              algorithm,
-              pcm.left,
-              pcm.right,
-              quality.channels,
-              quality.sampleRate,
-              quality.kbps,
-            );
+            mp3 = applyTags(mp3, loaded.tagBytes);
+          } finally {
+            bump(-1, 1);
           }
-          mp3 = applyTags(mp3, loaded.tagBytes);
           mark(index, "done");
+          await session.line(`ok ${index + 1}/${songCount} ${track.fileName} ${mp3.length} bytes`);
           return { name: outputName(track.fileName), data: mp3 };
         } catch (error) {
+          if (cancelRef.current || (error instanceof Error && error.message === "cancelled")) {
+            throw error;
+          }
+          failed += 1;
+          if (!firstError) firstError = describeError(error);
           mark(index, "error");
-          throw error;
-        } finally {
-          bump(-1, 1);
+          await session.line(`fail ${index + 1}/${songCount} ${track.fileName} ${describeError(error)}`);
+          return null;
         }
-      });
-      if (cancelRef.current) throw new Error("cancelled");
-      if (zip) {
-        const archive = zipStored(encoded);
-        const saved = await saveBlob(archive, label, pieces);
-        setSavedHow(saved.how);
-        setSavedWhere(saved.location);
-        setSavedBytes(archive.size);
+      };
+
+      const stream = canStreamExport();
+      if (stream) {
+        if (zip) {
+          const device = await openDeviceWriter(label, pieces);
+          if (!device) throw new Error("could not open the export file");
+          const archive = createStoredZip((chunk) => device.write(chunk));
+          try {
+            await mapPool(tracks, threads, async (track, index) => {
+              const made = await produce(track, index);
+              if (!made) return;
+              await archive.add(made.name, made.data);
+              totalBytes += made.data.byteLength;
+            });
+            if (cancelRef.current) throw new Error("cancelled");
+          } finally {
+            await archive.close();
+            await device.flush();
+          }
+          saved = { how: "saved", location: ANDROID_SAVE_LOCATION };
+        } else {
+          await mapPool(tracks, threads, async (track, index) => {
+            const made = await produce(track, index);
+            if (!made) return;
+            const device = await openDeviceWriter(made.name, pieces);
+            if (!device) throw new Error(`could not open ${made.name}`);
+            await device.write(made.data);
+            await device.flush();
+            totalBytes += made.data.byteLength;
+          });
+          if (cancelRef.current) throw new Error("cancelled");
+          saved = { how: "saved", location: ANDROID_SAVE_LOCATION };
+        }
       } else {
-        let total = 0;
-        let saved: SaveResult = { how: "download", location: "" };
-        for (const part of encoded) {
-          total += part.data.byteLength;
-          saved = await saveBlob(audioBlob(part.data, "audio/mpeg"), part.name, pieces);
+        const encoded: { name: string; data: Uint8Array }[] = [];
+        await mapPool(tracks, threads, async (track, index) => {
+          const made = await produce(track, index);
+          if (made) encoded.push(made);
+        });
+        if (cancelRef.current) throw new Error("cancelled");
+        if (encoded.length === 0) throw new Error(firstError || "no songs were written");
+        if (zip) {
+          const archive = zipStored(encoded);
+          saved = await saveBlob(archive, label, pieces);
+          totalBytes = archive.size;
+        } else {
+          for (const part of encoded) {
+            totalBytes += part.data.byteLength;
+            saved = await saveBlob(audioBlob(part.data, "audio/mpeg"), part.name, pieces);
+          }
         }
-        setSavedHow(saved.how);
-        setSavedWhere(saved.location);
-        setSavedBytes(total);
       }
+
+      await session.line(`finished ok=${songCount - failed} fail=${failed} bytes=${totalBytes}`);
+      if (totalBytes === 0) {
+        setPhase("review");
+        setError(
+          `${failed} of ${songCount} songs failed. ${firstError} Log: ${session.where} [3]`,
+        );
+        return;
+      }
+      setSavedHow(saved.how);
+      setSavedWhere(saved.location);
+      setSavedBytes(totalBytes);
       setSavedAs(label);
       setProgress("");
       setPhase("done");
-      void notifyExportFinished(songCount, label);
+      if (failed > 0) {
+        setError(`${failed} of ${songCount} songs failed. ${firstError} Log: ${session.where} [3]`);
+      }
+      void notifyExportFinished(songCount - failed, label);
     } catch (error) {
       const cancelled =
         cancelRef.current || (error instanceof Error && error.message === "cancelled");
       setProgress("");
-      if (cancelled) {
+      if (!cancelled) {
+        const detail = describeError(error);
+        await log?.line(`batch failed ${detail}`);
+        setError(`Could not write the file. ${detail} Log: ${log?.where ?? "unavailable"} [3]`);
+        setPhase("review");
+      } else {
         setTracks((rows) => rows.map((row) => ({ ...row, status: "ready" })));
         setPhase("review");
-        return;
       }
-      setPhase("review");
-      setError("Could not write the file. Try again, or pick another name. [3]");
     } finally {
+      await log?.finish();
       pool?.terminate();
       poolRef.current = null;
     }
@@ -761,6 +853,7 @@ export function Imbalanced() {
               <p className="mt-2 text-sm leading-relaxed text-muted">
                 {savedHow === "saved" ? `Saved to ${savedWhere}` : "Download started"}: {savedAs} ·{" "}
                 {formatBytes(savedBytes)}
+                {logWhere ? ` · Log: ${logWhere}` : ""}
                 {savedBytes < sourceBytes
                   ? ` · ${Math.round((1 - savedBytes / sourceBytes) * 100)}% smaller than the original (${formatBytes(sourceBytes)})`
                   : " · This preset is not smaller than the files you loaded. Pick a lower quality."}

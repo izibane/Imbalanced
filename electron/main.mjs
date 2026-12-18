@@ -1,4 +1,4 @@
-import { app, BrowserWindow, protocol } from "electron";
+import { app, BrowserWindow, ipcMain, protocol } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -61,6 +61,7 @@ function createWindow() {
     show: false,
     title: appTitle(),
     webPreferences: {
+      preload: path.join(__dirname, "preload.mjs"),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -69,6 +70,17 @@ function createWindow() {
   window.once("ready-to-show", () => window.show());
   window.loadURL("app://local/index.html");
 }
+
+ipcMain.handle("imbalanced-write", async (_event, name, bytes, append) => {
+  const safe = String(name ?? "").replace(/[\\/]/g, "_").replace(/\0/g, "") || "imbalanced.bin";
+  const root = path.join(app.getPath("documents"), "Imbalanced");
+  fs.mkdirSync(root, { recursive: true });
+  const file = path.join(root, safe);
+  const body = Buffer.from(bytes);
+  if (append) fs.appendFileSync(file, body);
+  else fs.writeFileSync(file, body);
+  return file;
+});
 
 app.whenReady().then(() => {
   const root = path.resolve(distRoot());
