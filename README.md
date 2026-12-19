@@ -94,7 +94,7 @@ The interface shows how long the compression has been running. When it finishes,
 
 ## Publish a release
 
-Releases are not created from pull requests. To publish one yourself, merge to `main`, then in GitHub open **Actions → Release → Run workflow** and choose `main`. The workflow reads `version` from `package.json` and uploads a Linux AppImage, a Windows zip, and a debug-signed Android APK to a GitHub release tagged `v<version>`. The release notes are the commits since the previous `v*` tag, one per line: commit message, author, and commit id. Merge commits are left out. Bump `version` before you run it. If that tag already exists, the workflow stops.
+Releases are not created from pull requests. To publish one yourself, merge to `main`, then in GitHub open **Actions → Release → Run workflow** and choose `main`. Starting the workflow moves the patch version forward (`0.1.1` becomes `0.1.2`) and commits that on the branch, then builds that commit. If the new tag is already published, it keeps incrementing until the tag is free. The release uploads a Windows zip and a debug-signed Android APK, tagged `v<version>`. The Linux AppImage is a separate workflow, **Actions → Linux AppImage**, and is not part of the release. The release notes are the commits since the previous `v*` tag, one per line: commit message, author, and commit id. Merge commits are left out.
 
 ## Android
 
