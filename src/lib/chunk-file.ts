@@ -19,7 +19,16 @@ function desktopBridge(): DesktopBridge | null {
     return {
       async write(name, bytes, append) {
         const { invoke } = await import("@tauri-apps/api/core");
-        return invoke<string>("write_export", { name, bytes, append });
+        const payload =
+          bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+            ? bytes
+            : bytes.slice();
+        return invoke<string>("write_export", payload, {
+          headers: {
+            "x-imbalanced-name": encodeURIComponent(name),
+            "x-imbalanced-append": append ? "1" : "0",
+          },
+        });
       },
     };
   }

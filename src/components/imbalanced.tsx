@@ -480,7 +480,18 @@ export function Imbalanced() {
         if (zip) {
           const device = await openDeviceWriter(label, pieces);
           if (!device) throw new Error("could not open the export file");
-          const archive = createStoredZip((chunk) => device.write(chunk));
+          const zipStarted = performance.now();
+          let zipBytes = 0;
+          let zipShown = 0;
+          setProgress("Writing zip");
+          const archive = createStoredZip(async (chunk) => {
+            await device.write(chunk);
+            zipBytes += chunk.length;
+            if (zipBytes - zipShown >= 8 * 1024 * 1024) {
+              zipShown = zipBytes;
+              setProgress(`Writing zip ${formatBytes(zipBytes)}`);
+            }
+          });
           const writes: Promise<void>[] = [];
           const remember = (job: Promise<void>) => {
             const tracked = job.finally(() => {
@@ -509,6 +520,9 @@ export function Imbalanced() {
           } finally {
             await archive.close();
             await device.flush();
+            await session.line(
+              `zip bytes=${zipBytes} ms=${Math.round(performance.now() - zipStarted)}`,
+            );
           }
           saved = { how: "saved", location: ANDROID_SAVE_LOCATION };
         } else {
@@ -880,14 +894,18 @@ export function Imbalanced() {
                   className="h-11 flex-1 rounded-control bg-accent text-sm font-semibold text-accent-ink disabled:opacity-60"
                 >
                   {phase === "working"
-                    ? `Encoding ${live.done} of ${tracks.length}`
+                    ? live.done < tracks.length
+                      ? `Encoding ${live.done} of ${tracks.length}`
+                      : "Writing zip"
                     : "Compress and save"}
                 </button>
               </div>
               {phase === "working" ? (
                 <p className="text-sm text-muted" aria-live="polite">
-                  Encoded {live.done} of {tracks.length}
-                  {live.active > 0 ? ` · ${live.active} at once` : ""} · {formatElapsed(elapsedMs)}
+                  {live.done < tracks.length
+                    ? `Encoded ${live.done} of ${tracks.length}${live.active > 0 ? ` · ${live.active} at once` : ""}`
+                    : progress || "Writing zip"}{" "}
+                  · {formatElapsed(elapsedMs)}
                 </p>
               ) : null}
               {comparison.length > 0 ? (
