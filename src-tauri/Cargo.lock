@@ -1413,7 +1413,7 @@ dependencies = [
 
 [[package]]
 name = "imbalanced"
-version = "0.1.7"
+version = "0.1.9"
 dependencies = [
  "dirs 6.0.0",
  "notify-rust",
