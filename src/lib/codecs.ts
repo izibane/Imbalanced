@@ -1,7 +1,4 @@
 import opusEncoder from "@audio/encode-opus";
-import libFactory from "libflacjs";
-import { Encoder } from "libflacjs/lib/encoder.js";
-import { exportFlacFile } from "libflacjs/lib/utils/flac-utils.js";
 import { encodeMp3 } from "./mp3-encode.ts";
 
 export type EncodeMeta = {
@@ -29,14 +26,85 @@ function toFloat(pcm: Int16Array): Float32Array {
   return out;
 }
 
-let flacReady: Promise<ReturnType<typeof libFactory>> | null = null;
+type FlacMeta = {
+  min_framesize: number;
+  max_framesize: number;
+  total_samples: number;
+  md5sum: string;
+};
 
-function loadFlac(): Promise<ReturnType<typeof libFactory>> {
+type FlacModule = {
+  onready?: ((callback: () => void) => void) | (() => void);
+  isReady?: () => boolean;
+  create_libflac_encoder: (
+    sampleRate: number,
+    channels: number,
+    bitsPerSample: number,
+    compression: number,
+    totalSamples: number,
+    verify: boolean,
+  ) => number;
+  init_encoder_stream: (
+    id: number,
+    write: (encoded: Uint8Array) => void,
+    metadata: (meta: FlacMeta) => void,
+  ) => number;
+  FLAC__stream_encoder_process_interleaved: (id: number, pcm: Int32Array, samples: number) => boolean;
+  FLAC__stream_encoder_finish: (id: number) => boolean;
+  FLAC__stream_encoder_delete: (id: number) => void;
+};
+
+let flacReady: Promise<FlacModule> | null = null;
+
+/**
+ * libflacjs's package entry is Node-only: it calls path.resolve(__dirname)
+ * as soon as the module loads. A WebView has no __dirname, so that import
+ * throws before React can draw. The dist wasm build is the browser build.
+ * public/libflac.min.wasm.wasm is copied there so the page and the worker
+ * can fetch it from the app origin.
+ */
+function flacWasmHref(): string {
+  const origin = globalThis.location?.origin;
+  if (origin && origin !== "null") return `${origin}/libflac.min.wasm.wasm`;
+  return "./libflac.min.wasm.wasm";
+}
+
+async function importFlac(): Promise<FlacModule> {
+  // Node tests have no import.meta.env. Vite replaces it, so the Node-only
+  // libflacjs entry is dropped from the app bundle.
+  if (!import.meta.env) {
+    const factory = (await import("libflacjs")).default as () => FlacModule;
+    return factory();
+  }
+  const scope = globalThis as typeof globalThis & {
+    FLAC_SCRIPT_LOCATION?: Record<string, string>;
+    Flac?: FlacModule;
+  };
+  const wasm = flacWasmHref();
+  scope.FLAC_SCRIPT_LOCATION = { "libflac.min.wasm.wasm": wasm };
+  // Load the published script directly. Bundling it makes the FLAC chunk import
+  // the app entry, and that entry throws inside the encoder worker.
+  const script = wasm.replace(/libflac\.min\.wasm\.wasm$/, "libflac.min.wasm.js");
+  await import(/* @vite-ignore */ script);
+  const flac = scope.Flac;
+  if (!flac) throw new Error("FLAC encoder did not load");
+  return flac;
+}
+
+function loadFlac(): Promise<FlacModule> {
   if (!flacReady) {
-    flacReady = Promise.resolve(libFactory()).then(async (flac) => {
-      const ready = (flac as { onready?: (cb: () => void) => void }).onready;
-      if (typeof ready === "function") {
-        await new Promise<void>((resolve) => ready.call(flac, resolve));
+    flacReady = importFlac().then(async (flac) => {
+      if (flac.isReady?.() !== true) {
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error("FLAC encoder did not start")), 15000);
+          const done = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+          // The browser build exposes onready as a setter, not a function to call.
+          if (typeof flac.onready === "function") flac.onready(done);
+          else flac.onready = done;
+        });
       }
       return flac;
     });
@@ -71,6 +139,31 @@ async function encodeOpus(
   return concat([pages, tail].filter((part) => part.length > 0));
 }
 
+/** STREAMINFO is written before the frame sizes and checksum are known. */
+function patchStreamInfo(chunks: Uint8Array[], meta: FlacMeta): void {
+  const first = chunks[0];
+  if (!first || first.length < 4) return;
+  if (String.fromCharCode(first[0]!, first[1]!, first[2]!, first[3]!) !== "fLaC") return;
+  const headerOnly = first.length === 4;
+  const block = headerOnly ? chunks[1] : first;
+  const offset = headerOnly ? 0 : 4;
+  if (!block || block.length < offset + 38) return;
+  const view = new DataView(block.buffer, block.byteOffset, block.byteLength);
+  view.setUint8(8 + offset, meta.min_framesize >> 16);
+  view.setUint8(9 + offset, meta.min_framesize >> 8);
+  view.setUint8(10 + offset, meta.min_framesize);
+  view.setUint8(11 + offset, meta.max_framesize >> 16);
+  view.setUint8(12 + offset, meta.max_framesize >> 8);
+  view.setUint8(13 + offset, meta.max_framesize);
+  view.setUint8(18 + offset, meta.total_samples >> 24);
+  view.setUint8(19 + offset, meta.total_samples >> 16);
+  view.setUint8(20 + offset, meta.total_samples >> 8);
+  view.setUint8(21 + offset, meta.total_samples);
+  for (let i = 0; i < 16; i += 1) {
+    view.setUint8(22 + offset + i, Number.parseInt(meta.md5sum.slice(i * 2, i * 2 + 2), 16));
+  }
+}
+
 async function encodeFlac(
   left: Int16Array,
   right: Int16Array,
@@ -78,32 +171,40 @@ async function encodeFlac(
 ): Promise<Uint8Array> {
   const flac = await loadFlac();
   const channels = left === right ? 1 : 2;
-  const encoder = new Encoder(flac, {
-    sampleRate,
-    channels,
-    bitsPerSample: 16,
-    compression: FLAC_LEVEL,
-    verify: false,
-    isOgg: false,
-  });
-  if (channels === 2) {
-    const interleaved = new Int32Array(new ArrayBuffer(left.length * 2 * 4));
-    for (let i = 0; i < left.length; i += 1) {
-      interleaved[i * 2] = left[i] ?? 0;
-      interleaved[i * 2 + 1] = right[i] ?? 0;
+  const id = flac.create_libflac_encoder(sampleRate, channels, 16, FLAC_LEVEL, left.length, false);
+  if (!id) throw new Error("FLAC encoder did not start");
+  const chunks: Uint8Array[] = [];
+  let metadata: FlacMeta | null = null;
+  try {
+    const status = flac.init_encoder_stream(
+      id,
+      (encoded) => {
+        chunks.push(encoded.slice());
+      },
+      (meta) => {
+        metadata = meta;
+      },
+    );
+    if (status !== 0) throw new Error("FLAC encoder did not start");
+    const pcm = new Int32Array(new ArrayBuffer(left.length * channels * 4));
+    if (channels === 2) {
+      for (let i = 0; i < left.length; i += 1) {
+        pcm[i * 2] = left[i] ?? 0;
+        pcm[i * 2 + 1] = right[i] ?? 0;
+      }
+    } else {
+      for (let i = 0; i < left.length; i += 1) pcm[i] = left[i] ?? 0;
     }
-    encoder.encode(interleaved, left.length);
-  } else {
-    const samples = new Int32Array(new ArrayBuffer(left.length * 4));
-    for (let i = 0; i < left.length; i += 1) samples[i] = left[i] ?? 0;
-    encoder.encode(samples, left.length);
+    if (!flac.FLAC__stream_encoder_process_interleaved(id, pcm, left.length)) {
+      throw new Error("FLAC encode failed");
+    }
+    if (!flac.FLAC__stream_encoder_finish(id)) throw new Error("FLAC encoder did not finish");
+    if (!metadata) throw new Error("FLAC encoder did not finish the header");
+    patchStreamInfo(chunks, metadata);
+    return concat(chunks);
+  } finally {
+    flac.FLAC__stream_encoder_delete(id);
   }
-  encoder.encode();
-  const metadata = encoder.metadata;
-  if (!metadata) throw new Error("FLAC encoder did not finish the header");
-  const file = exportFlacFile(encoder.rawData, metadata, false);
-  encoder.destroy();
-  return new Uint8Array(await file.arrayBuffer());
 }
 
 /** Encode one song with the selected algorithm. LAME stays the MP3 path. */
