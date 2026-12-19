@@ -34,6 +34,7 @@ import {
   clampPieceKiB,
   clampThreads,
   coreCount,
+  PIECE_DEFAULT_KIB,
   PIECE_MAX_KIB,
   PIECE_MIN_KIB,
   PIECE_STEP_KIB,
@@ -366,7 +367,7 @@ export function Imbalanced() {
     setPhase("working");
     let log: Awaited<ReturnType<typeof openSessionLog>> | null = null;
     let pool: EncodePool | null = null;
-    let workers = true;
+    const workers = true;
     let failed = 0;
     let firstError = "";
     let totalBytes = 0;
@@ -420,7 +421,8 @@ export function Imbalanced() {
                 );
               } catch (error) {
                 if (cancelRef.current) throw error;
-                workers = false;
+                // One failed worker used to turn the rest of the batch onto the UI
+                // thread. FLAC's encode does not yield, so that made the batch one song at a time.
                 await session.line(
                   `worker failed ${index + 1}/${songCount} ${track.fileName} ${describeError(error)}`,
                 );
@@ -479,13 +481,30 @@ export function Imbalanced() {
           const device = await openDeviceWriter(label, pieces);
           if (!device) throw new Error("could not open the export file");
           const archive = createStoredZip((chunk) => device.write(chunk));
+          const writes: Promise<void>[] = [];
+          const remember = (job: Promise<void>) => {
+            const tracked = job.finally(() => {
+              const at = writes.indexOf(tracked);
+              if (at >= 0) writes.splice(at, 1);
+            });
+            writes.push(tracked);
+            return tracked;
+          };
           try {
             await mapPool(tracks, threads, async (track, index) => {
               const made = await produce(track, index);
               if (!made) return;
-              await archive.add(made.name, made.data);
-              totalBytes += made.data.byteLength;
+              // Keep the zip write off the encode slot, but only a few songs ahead,
+              // so a large FLAC batch is not held in memory all at once.
+              const bytes = made.data.byteLength;
+              remember(
+                archive.add(made.name, made.data).then(() => {
+                  totalBytes += bytes;
+                }),
+              );
+              if (writes.length > threads) await Promise.race(writes);
             });
+            await Promise.all(writes);
             if (cancelRef.current) throw new Error("cancelled");
           } finally {
             await archive.close();
@@ -1059,8 +1078,9 @@ export function Imbalanced() {
               />
             </label>
             <p className="mt-1 text-sm leading-relaxed text-muted">
-              {pieceKiB} KB. Android writes the file in pieces so a large zip is not one string.
-              256 KB is the default. The range is {PIECE_MIN_KIB}–{PIECE_MAX_KIB} KB.
+              {pieceKiB} KB. The file is written in pieces so a large zip is not one string.
+              {PIECE_DEFAULT_KIB} KB is the default. The range is {PIECE_MIN_KIB}–{PIECE_MAX_KIB} KB.
+              On a 57-song batch, 64 KB was the slowest and {PIECE_MAX_KIB} KB was the fastest, with the same files.
             </p>
             <button
               type="button"

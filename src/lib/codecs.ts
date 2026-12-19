@@ -60,13 +60,14 @@ let flacReady: Promise<FlacModule> | null = null;
  * libflacjs's package entry is Node-only: it calls path.resolve(__dirname)
  * as soon as the module loads. A WebView has no __dirname, so that import
  * throws before React can draw. The dist wasm build is the browser build.
- * public/libflac.min.wasm.wasm is copied there so the page and the worker
- * can fetch it from the app origin.
+ * Vite emits the wasm next to the bundles. The page and the encoder worker
+ * both resolve that URL from the asset module, so a worker does not look in
+ * the wrong folder, fail once, and leave the rest of the batch on the UI thread.
  */
-function flacWasmHref(): string {
-  const origin = globalThis.location?.origin;
-  if (origin && origin !== "null") return `${origin}/libflac.min.wasm.wasm`;
-  return "./libflac.min.wasm.wasm";
+async function flacAssetHref(file: "libflac.min.wasm.js" | "libflac.min.wasm.wasm"): Promise<string> {
+  const assets = await import("./flac-assets.ts");
+  const href = file.endsWith(".js") ? assets.flacScriptUrl : assets.flacWasmUrl;
+  return new URL(href, import.meta.url).href;
 }
 
 async function importFlac(): Promise<FlacModule> {
@@ -80,11 +81,11 @@ async function importFlac(): Promise<FlacModule> {
     FLAC_SCRIPT_LOCATION?: Record<string, string>;
     Flac?: FlacModule;
   };
-  const wasm = flacWasmHref();
+  const wasm = await flacAssetHref("libflac.min.wasm.wasm");
   scope.FLAC_SCRIPT_LOCATION = { "libflac.min.wasm.wasm": wasm };
   // Load the published script directly. Bundling it makes the FLAC chunk import
   // the app entry, and that entry throws inside the encoder worker.
-  const script = wasm.replace(/libflac\.min\.wasm\.wasm$/, "libflac.min.wasm.js");
+  const script = await flacAssetHref("libflac.min.wasm.js");
   await import(/* @vite-ignore */ script);
   const flac = scope.Flac;
   if (!flac) throw new Error("FLAC encoder did not load");

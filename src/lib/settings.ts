@@ -4,8 +4,15 @@ export const THEME_LABEL = "Iris";
 
 export type ColorMode = "dark" | "light";
 
-/** Android writes the export in pieces of this many kibibytes. */
-export const PIECE_DEFAULT_KIB = 256;
+/**
+ * Android and desktop write the export in pieces of this many kibibytes.
+ * 2048 was the fastest of 64, 256, and 2048 on a 57-song LAME batch.
+ * 64 was about 19% slower than 256, and 2048 was about 3% faster, with the same bytes.
+ */
+export const PIECE_DEFAULT_KIB = 2048;
+/** The previous default. Saved settings that still have this value pick up the new default once. */
+export const PIECE_LEGACY_DEFAULT_KIB = 256;
+export const PIECE_REVISION = 3;
 /** Smaller pieces use more bridge calls and less memory. */
 export const PIECE_MIN_KIB = 64;
 /**
@@ -29,7 +36,7 @@ export const ENCODERS = [
   {
     id: "flac",
     label: "FLAC",
-    hint: "Lossless, compression level 5. The bitrate control does not change the audio.",
+    hint: "Lossless, compression level 5. The bitrate control does not change the audio. It uses the same threads as LAME and Opus.",
   },
 ] as const;
 
@@ -39,8 +46,10 @@ export type Settings = {
   theme: typeof THEME_ID;
   mode: ColorMode;
   threads: number;
-  /** Android save piece size, in KiB. Always clamped to the safe range. */
+  /** Save piece size, in KiB. Always clamped to the safe range. */
   pieceKiB: number;
+  /** Bumped when the default piece size changes, so the old default is not kept. */
+  pieceRevision: number;
   encoder: EncoderId;
   /** Encode the first song with every format and record time and size. */
   compare: boolean;
@@ -65,7 +74,8 @@ export function defaultThreads(cores: number): number {
 
 /**
  * Keep a piece size inside 64–2048 KiB, on a 64 KiB step.
- * Missing or junk values stay at 256 KiB, the size that avoided the zip OOM.
+ * Missing or junk values use the default. The cap stays well under the
+ * single ~140 MB string that exhausted the WebView.
  */
 export function clampPieceKiB(value: unknown): number {
   const numeric = typeof value === "number" ? value : Number(value);
@@ -76,6 +86,18 @@ export function clampPieceKiB(value: unknown): number {
 
 export function pieceBytes(kib: unknown): number {
   return clampPieceKiB(kib) * 1024;
+}
+
+/**
+ * Saved 256 KiB was the old default, so it moves to the current default.
+ * Any other saved size stays. After this revision, 256 is an explicit choice.
+ */
+export function resolvePieceKiB(value: unknown, revision: unknown): number {
+  const piece = clampPieceKiB(value);
+  if (revision === PIECE_REVISION) return piece;
+  if (value === undefined || value === null || value === "") return PIECE_DEFAULT_KIB;
+  if (piece === PIECE_LEGACY_DEFAULT_KIB) return PIECE_DEFAULT_KIB;
+  return piece;
 }
 
 /** Unknown algorithms stay on LAME until another encoder is added. */
@@ -101,6 +123,7 @@ export function defaultSettings(cores = coreCount()): Settings {
     mode: "dark",
     threads: defaultThreads(cores),
     pieceKiB: PIECE_DEFAULT_KIB,
+    pieceRevision: PIECE_REVISION,
     encoder: "lame",
     compare: false,
     revision: SETTINGS_REVISION,
@@ -120,7 +143,8 @@ export function loadSettings(cores = coreCount()): Settings {
       theme: THEME_ID,
       mode,
       threads: savedChoice ? clampThreads(parsed.threads, cores) : defaultThreads(cores),
-      pieceKiB: clampPieceKiB(parsed.pieceKiB),
+      pieceKiB: resolvePieceKiB(parsed.pieceKiB, parsed.pieceRevision),
+      pieceRevision: PIECE_REVISION,
       encoder: clampEncoder(parsed.encoder),
       compare: clampCompare(parsed.compare),
       revision: SETTINGS_REVISION,

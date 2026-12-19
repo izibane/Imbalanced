@@ -8,6 +8,8 @@ import {
   defaultSettings,
   defaultThreads,
   pieceBytes,
+  PIECE_REVISION,
+  resolvePieceKiB,
 } from "./settings.ts";
 
 test("clampThreads stays inside 1..cores", () => {
@@ -27,20 +29,26 @@ test("the default leaves two cores free and keeps at least one thread", () => {
   assert.equal(settings.theme, "iris");
   assert.equal(settings.mode, "dark");
   assert.equal(settings.threads, 6);
-  assert.equal(settings.pieceKiB, 256);
+  assert.equal(settings.pieceKiB, 2048);
+  assert.equal(settings.pieceRevision, PIECE_REVISION);
   assert.equal(settings.encoder, "lame");
   assert.equal(settings.compare, false);
 });
 
-test("piece size stays inside 64–2048 KiB and defaults to 256", () => {
-  assert.equal(clampPieceKiB(undefined), 256);
-  assert.equal(clampPieceKiB("nope"), 256);
+test("piece size stays inside 64–2048 KiB and defaults to 2048", () => {
+  assert.equal(clampPieceKiB(undefined), 2048);
+  assert.equal(clampPieceKiB("nope"), 2048);
   assert.equal(clampPieceKiB(1), 64);
   assert.equal(clampPieceKiB(256), 256);
   assert.equal(clampPieceKiB(300), 320);
   assert.equal(clampPieceKiB(9_999_999), 2048);
   assert.equal(pieceBytes(9_999_999), 2048 * 1024);
   assert.equal(pieceBytes(256), 256 * 1024);
+  assert.equal(resolvePieceKiB(256, undefined), 2048);
+  assert.equal(resolvePieceKiB(64, undefined), 64);
+  assert.equal(resolvePieceKiB(2048, undefined), 2048);
+  assert.equal(resolvePieceKiB(256, PIECE_REVISION), 256);
+  assert.equal(resolvePieceKiB(undefined, undefined), 2048);
 });
 
 test("an unknown encoder stays on LAME", () => {
